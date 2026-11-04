@@ -3,4 +3,4 @@ id,name,age,email,purchase_amount,empty_col
 2,Bob,,bob@example.com,,
 3,Charlie,35,,200.00,
 4,Diana,22,diana@example.com,99.99,
-5,Eve,,,45.00,
+5,Eve,,,45.00,hi
