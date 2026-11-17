@@ -201,8 +201,8 @@ def test_collection_research_endpoint_rejects_empty_problem():
 def test_collection_research_chat_endpoint_passes_history(monkeypatch):
     captured = {}
 
-    def fake_collection_research_chat(problem, history):
-        captured.update(problem=problem, history=history)
+    def fake_collection_research_chat(problem, history, context):
+        captured.update(problem=problem, history=history, context=context)
         return {
             "status": "complete",
             "message": "What would count as a late delivery?",
@@ -223,7 +223,11 @@ def test_collection_research_chat_endpoint_passes_history(monkeypatch):
 
     response = client.post(
         "/collection-research-chat",
-        json={"problem": "Why are deliveries late?", "history": history},
+        json={
+            "problem": "Why are deliveries late?",
+            "history": history,
+            "context": "Retail; daily dispatch logs are available.",
+        },
     )
 
     assert response.status_code == 200
@@ -231,6 +235,7 @@ def test_collection_research_chat_endpoint_passes_history(monkeypatch):
     assert captured == {
         "problem": "Why are deliveries late?",
         "history": history,
+        "context": "Retail; daily dispatch logs are available.",
     }
 
 

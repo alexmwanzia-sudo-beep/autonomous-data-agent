@@ -1,12 +1,21 @@
 
 from io import BytesIO
 import hashlib
+import json
 import os
+from pathlib import PurePosixPath
+import re
+import zipfile
 
 import pandas as pd
 import requests
 import streamlit as st
+from PIL import Image, UnidentifiedImageError
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
+from diagnostic_discovery import render_diagnostic_discovery
+from source_strategy import render_source_strategy
 
 API_BASE_URL = os.getenv("AGENT_API_URL", "http://localhost:8000").rstrip("/")
 FIELD_COLUMNS = [
@@ -18,22 +27,211 @@ FIELD_COLUMNS = [
     "Example or allowed values",
 ]
 DATA_TYPES = ["Text", "Number", "Date / time", "Category", "Yes / no"]
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
+MAX_ARCHIVE_EXTRACTED_CHARACTERS = 1_000_000
+MAX_ARCHIVE_FILES = 10_000
+MAX_RESEARCH_CONTEXT_CHARACTERS = 12_000
+SUPPORTED_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
+SUPPORTED_DOCUMENT_TYPES = {".txt", ".md", ".pdf"}
 
 
 class ResearchServiceError(RuntimeError):
     """An HTTP error returned by the research service."""
 
 
+def _validated_archive(archive_bytes: bytes) -> zipfile.ZipFile:
+    try:
+        archive = zipfile.ZipFile(BytesIO(archive_bytes))
+    except (OSError, zipfile.BadZipFile) as error:
+        raise ValueError("Choose a valid ZIP archive.") from error
+    if len(archive.infolist()) > MAX_ARCHIVE_FILES:
+        archive.close()
+        raise ValueError(f"ZIP archive exceeds the {MAX_ARCHIVE_FILES}-file inspection limit.")
+    for member in archive.infolist():
+        path = member.filename
+        parts = PurePosixPath(path).parts
+        if (
+            path.startswith(("/", "\\"))
+            or "\\" in path
+            or re.match(r"^[A-Za-z]:", path)
+            or ".." in parts
+        ):
+            archive.close()
+            raise ValueError(f"Archive contains an unsafe file path: {path}")
+    return archive
+
+
+def _archive_label(path: str) -> str:
+    parent = PurePosixPath(path).parent.name
+    return "" if parent in {"", "."} else parent
+
+
+def inspect_image_archive(
+    archive_bytes: bytes,
+    infer_parent_labels: bool = True,
+) -> pd.DataFrame:
+    archive = _validated_archive(archive_bytes)
+    rows = []
+    image_infos = [
+        info
+        for info in archive.infolist()
+        if not info.is_dir()
+        and PurePosixPath(info.filename).suffix.casefold() in SUPPORTED_IMAGE_TYPES
+    ]
+    if not image_infos:
+        archive.close()
+        raise ValueError("No supported image files were found in the ZIP archive.")
+
+    hashes = []
+    for info in image_infos:
+        inferred = _archive_label(info.filename) if infer_parent_labels else ""
+        row = {
+            "file_name": info.filename,
+            "image_status": "Ready",
+            "inferred_label": inferred,
+            "label": inferred,
+            "width": None,
+            "height": None,
+            "is_duplicate": False,
+            "image_note": "",
+        }
+        if info.file_size > MAX_IMAGE_BYTES:
+            row["image_status"] = "Too large to inspect"
+            row["image_note"] = (
+                f"File exceeds the {MAX_IMAGE_BYTES}-byte inspection limit."
+            )
+            hashes.append(None)
+            rows.append(row)
+            continue
+        try:
+            content = archive.read(info)
+            with Image.open(BytesIO(content)) as image:
+                row["width"], row["height"] = image.size
+            hashes.append(hashlib.sha256(content).hexdigest())
+        except (OSError, UnidentifiedImageError, ValueError) as error:
+            row["image_status"] = "Unreadable image"
+            row["image_note"] = f"Image could not be inspected: {error}"
+            hashes.append(None)
+        rows.append(row)
+
+    duplicate_hashes = {
+        digest
+        for digest in hashes
+        if digest is not None and hashes.count(digest) > 1
+    }
+    for row, digest in zip(rows, hashes):
+        row["is_duplicate"] = digest in duplicate_hashes if digest else False
+    archive.close()
+    return pd.DataFrame(rows)
+
+
+def inspect_document_archive(
+    archive_bytes: bytes,
+    infer_parent_labels: bool = True,
+) -> pd.DataFrame:
+    archive = _validated_archive(archive_bytes)
+    document_infos = [
+        info
+        for info in archive.infolist()
+        if not info.is_dir()
+        and PurePosixPath(info.filename).suffix.casefold() in SUPPORTED_DOCUMENT_TYPES
+    ]
+    if not document_infos:
+        archive.close()
+        raise ValueError("No supported text or PDF documents were found in the ZIP.")
+
+    rows = []
+    content_hashes = []
+    remaining_characters = MAX_ARCHIVE_EXTRACTED_CHARACTERS
+    for info in document_infos:
+        extension = PurePosixPath(info.filename).suffix.casefold().lstrip(".")
+        row = {
+            "file_name": info.filename,
+            "status": "Ready",
+            "label": _archive_label(info.filename) if infer_parent_labels else "",
+            "extracted_text": "",
+            "is_duplicate": False,
+            "file_type": extension,
+            "page_count": None,
+            "note": "",
+        }
+        if remaining_characters <= 0:
+            row["status"] = "Extraction limit reached"
+            content_hashes.append(None)
+            rows.append(row)
+            continue
+        if info.file_size > MAX_DOCUMENT_BYTES:
+            row["status"] = "Document too large"
+            row["note"] = (
+                f"File exceeds the {MAX_DOCUMENT_BYTES}-byte extraction limit."
+            )
+            content_hashes.append(None)
+            rows.append(row)
+            continue
+        try:
+            content = archive.read(info)
+            if extension == "pdf":
+                reader = PdfReader(BytesIO(content), strict=False)
+                row["page_count"] = len(reader.pages)
+                text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+                if not text:
+                    row["status"] = "No selectable text"
+                    row["note"] = (
+                        "This PDF may be scanned; OCR is not performed. "
+                        "A human-reviewed transcription is needed."
+                    )
+            else:
+                text = content.decode("utf-8-sig")
+            full_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            content_hashes.append(full_hash if text else None)
+            if len(text) > remaining_characters:
+                row["extracted_text"] = text[:remaining_characters]
+                row["note"] = "Extracted text was shortened at the archive inspection limit."
+                remaining_characters = 0
+            elif row["status"] == "Ready":
+                row["extracted_text"] = text
+                remaining_characters -= len(text)
+            elif text:
+                row["extracted_text"] = text[:remaining_characters]
+                remaining_characters -= len(row["extracted_text"])
+        except (
+            UnicodeDecodeError,
+            OSError,
+            ValueError,
+            KeyError,
+            PdfReadError,
+        ) as error:
+            row["status"] = "Unreadable document"
+            row["note"] = f"Document could not be read: {error}"
+            content_hashes.append(None)
+        rows.append(row)
+
+    duplicate_hashes = {
+        digest
+        for digest in content_hashes
+        if digest is not None and content_hashes.count(digest) > 1
+    }
+    for row, digest in zip(rows, content_hashes):
+        row["is_duplicate"] = digest in duplicate_hashes if digest else False
+    archive.close()
+    return pd.DataFrame(rows)
+
+
 def request_collection_research(
     problem: str,
     history: list[dict[str, str]],
+    context: str = "",
 ) -> dict:
+    payload = {
+        "problem": problem,
+        "history": history,
+    }
+    if context:
+        payload["context"] = context
     response = requests.post(
         f"{API_BASE_URL}/collection-research-chat",
-        json={
-            "problem": problem,
-            "history": history,
-        },
+        json=payload,
         timeout=(5, 45),
     )
     try:
@@ -65,6 +263,50 @@ def request_collection_research(
         "message": result["message"].strip(),
         "ready": result["ready"],
     }
+
+
+def build_collection_research_context(
+    phase1_profile: dict | None,
+    phase2_plan: dict | None,
+) -> str:
+    """Select business planning details for an explicitly opted-in AI request."""
+    context = {}
+    if phase1_profile:
+        context["phase1_diagnostic"] = {
+            key: phase1_profile.get(key)
+            for key in (
+                "business_context",
+                "problem_and_decision",
+                "success_metrics",
+                "records_and_evidence",
+                "constraints",
+                "decision_criteria",
+            )
+            if phase1_profile.get(key)
+        }
+    if phase2_plan:
+        context["phase2_source_audit"] = {
+            key: phase2_plan.get(key)
+            for key in (
+                "sources",
+                "primary_collection_plan",
+                "sharing_barriers",
+                "privacy_requirements",
+                "fallback_strategy",
+                "handling_protocol",
+            )
+            if phase2_plan.get(key)
+        }
+    if not context:
+        return ""
+    serialized = json.dumps(context, ensure_ascii=False)
+    if len(serialized) > MAX_RESEARCH_CONTEXT_CHARACTERS:
+        raise ValueError(
+            "The saved diagnostic and source audit exceed the research context "
+            f"limit of {MAX_RESEARCH_CONTEXT_CHARACTERS:,} characters. Shorten "
+            "the source notes before including them."
+        )
+    return serialized
 
 
 def format_research_brief(
@@ -205,7 +447,7 @@ def prepare_table(
     }
 
 
-def _render_collection_guide() -> None:
+def _render_collection_planning() -> None:
     st.subheader("Plan what to collect")
     st.write(
         "Describe what you are trying to understand. You can explore the question "
@@ -222,9 +464,37 @@ def _render_collection_guide() -> None:
         "Discuss what you are trying to learn. The assistant will ask follow-up "
         "questions, then recommend the kinds of evidence and data that could help. "
         "That might be interviews, observations, documents, measurements, records, "
-        "or a combination—not necessarily a spreadsheet."
+        "or a combination—not necessarily a spreadsheet. It can suggest source "
+        "leads to verify, but it does not search the web or verify providers."
     )
-    research_signature = goal.strip()
+    include_context = st.checkbox(
+        "Include my saved Phase 1 diagnostic and Phase 2 source audit",
+        value=False,
+        disabled=not (
+            st.session_state.get("phase1_diagnostic_profile")
+            or st.session_state.get("phase2_sourcing_plan")
+        ),
+        key="prep_research_include_context",
+        help=(
+            "When enabled, these saved planning notes are sent to the configured "
+            "AI provider with your question. Uploaded datasets are not included."
+        ),
+    )
+    research_context = ""
+    context_error = None
+    if include_context:
+        try:
+            research_context = build_collection_research_context(
+                st.session_state.get("phase1_diagnostic_profile"),
+                st.session_state.get("phase2_sourcing_plan"),
+            )
+        except ValueError as error:
+            context_error = str(error)
+            st.error(context_error)
+    research_signature = json.dumps(
+        [goal.strip(), research_context],
+        ensure_ascii=False,
+    )
     if st.session_state.get("prep_research_signature") != research_signature:
         st.session_state.pop("prep_research_messages", None)
         st.session_state.pop("prep_research_ready", None)
@@ -232,11 +502,15 @@ def _render_collection_guide() -> None:
         "Start research conversation",
         type="primary",
         key="prep_research_start",
-        disabled=not goal.strip(),
+        disabled=not goal.strip() or context_error is not None,
     ):
         try:
             with st.spinner("Thinking about a useful first question..."):
-                result = request_collection_research(goal.strip(), [])
+                result = request_collection_research(
+                    goal.strip(),
+                    [],
+                    research_context,
+                )
             st.session_state["prep_research_messages"] = [
                 {"role": "user", "content": goal.strip()},
                 {"role": "assistant", "content": result["message"]},
@@ -267,7 +541,7 @@ def _render_collection_guide() -> None:
         if st.session_state.get("prep_research_ready"):
             st.success("The assistant has summarized its current data and evidence recommendations.")
             research_brief = format_research_brief(
-                research_signature,
+                goal.strip(),
                 research_messages,
             )
             st.download_button(
@@ -292,8 +566,9 @@ def _render_collection_guide() -> None:
             try:
                 with st.spinner("Considering your answer..."):
                     result = request_collection_research(
-                        research_signature,
+                        goal.strip(),
                         updated_history,
+                        research_context,
                     )
                 st.session_state["prep_research_messages"] = updated_history + [
                     {"role": "assistant", "content": result["message"]}
@@ -609,6 +884,27 @@ def _render_file_preparation() -> None:
             "Analysis workflow unchanged, download this CSV and upload it there "
             "when you are ready."
         )
+
+
+def _render_collection_guide() -> None:
+    diagnostic_tab, sourcing_tab, preparation_tab, planning_tab = st.tabs(
+        [
+            "Phase 1: Diagnostic discovery",
+            "Phase 2: Sourcing strategy",
+            "Phase 3: Collection & preparation",
+            "Research assistant & collection planning",
+        ]
+    )
+    with diagnostic_tab:
+        render_diagnostic_discovery()
+    with sourcing_tab:
+        render_source_strategy()
+    with preparation_tab:
+        from collection_preparation import render_collection_preparation
+
+        render_collection_preparation()
+    with planning_tab:
+        _render_collection_planning()
 
 
 def render_data_preparation() -> None:

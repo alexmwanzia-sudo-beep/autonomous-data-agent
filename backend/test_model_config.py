@@ -139,6 +139,7 @@ def test_collection_research_chat_uses_history_and_returns_next_question(monkeyp
     result = nodes.collection_research_chat_node(
         "Why are deliveries late?",
         history,
+        '{"business_context":{"industry_or_domain":"Retail"},"sources":["dispatch logs"]}',
     )
 
     assert result == {
@@ -150,6 +151,9 @@ def test_collection_research_chat_uses_history_and_returns_next_question(monkeyp
     assert captured["max_retries"] == 0
     assert "Customers in rural areas." in captured["prompt"]
     assert "Do not assume the needed evidence must be rows and columns" in captured["prompt"]
+    assert '"industry_or_domain":"Retail"' in captured["prompt"]
+    assert "prioritized source-discovery shortlist" in captured["prompt"]
+    assert "not searched or confirmed sources" in captured["prompt"]
 
 
 def test_collection_research_chat_rejects_malformed_model_response(monkeypatch):

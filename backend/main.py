@@ -79,6 +79,7 @@ class AnalysisChatRequest(ProfileAnalysisRequest):
 
 class CollectionResearchChatRequest(BaseModel):
     problem: str = Field(min_length=1, max_length=2500)
+    context: str = Field(default="", max_length=12000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=20)
 
     @field_validator("problem")
@@ -150,7 +151,11 @@ def research_data_collection(request: CollectionResearchRequest):
 def chat_about_data_collection(request: CollectionResearchChatRequest):
     history = [message.model_dump() for message in request.history]
     try:
-        return collection_research_chat_node(request.problem, history)
+        return collection_research_chat_node(
+            request.problem,
+            history,
+            request.context,
+        )
     except ValueError as error:
         raise HTTPException(
             status_code=502,

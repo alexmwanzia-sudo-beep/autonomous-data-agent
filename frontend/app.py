@@ -19,6 +19,7 @@ from analysis_advanced import (
 from causal_analysis import map_conditional_target_relationships
 from analysis_statistics import screen_target_associations
 from analysis_time_series import analyze_time_series
+from analysis_recommendations import build_analysis_recommendations
 from cleaning import apply_cleaning_actions
 from data_preparation import render_data_preparation
 
@@ -1224,6 +1225,7 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
     overview[3].metric("Categorical fields", f"{categorical_count:,}")
     overview[4].metric("Missing cells", f"{missing_share:.1f}%")
     analysis_sections = [
+        ("dataset_specific_tab", "Dataset-Specific Analysis", "analysis-specific"),
         ("quality_tab", "Data Quality & Validation", "analysis-quality"),
         ("statistical_tab", "Statistical Screening", "analysis-statistics"),
         ("readiness_tab", "Model Readiness", "analysis-readiness"),
@@ -1238,6 +1240,7 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
         ("tab7", "Context & Privacy", "analysis-privacy"),
     ]
     (
+        dataset_specific_tab,
         quality_tab,
         statistical_tab,
         readiness_tab,
@@ -1258,6 +1261,52 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
             for _, label, anchor in analysis_sections
         )
     )
+
+    with dataset_specific_tab:
+        st.markdown('<div id="analysis-specific"></div>', unsafe_allow_html=True)
+        st.header("Dataset-Specific Analysis")
+        st.write(
+            "These suggestions are based on the uploaded dataset's schema and "
+            "observed patterns. They point to analyses already available below; "
+            "they do not infer your business goal or establish causality."
+        )
+        try:
+            recommendation_report = build_analysis_recommendations(dataset)
+        except (TypeError, ValueError, OverflowError) as error:
+            st.error(f"Could not inspect this dataset for tailored analyses: {error}")
+        else:
+            st.info(recommendation_report["summary"])
+            for index, recommendation in enumerate(
+                recommendation_report["recommendations"],
+                start=1,
+            ):
+                with st.expander(
+                    f"{recommendation['priority']} · {recommendation['title']}",
+                    expanded=index <= 2,
+                ):
+                    st.markdown(f"**Dataset signal:** {recommendation['evidence']}")
+                    st.markdown(f"**Why this may help:** {recommendation['why']}")
+                    st.markdown(
+                        f"[Open the relevant analysis section](#{recommendation['section']})"
+                    )
+            signals = recommendation_report["signals"]
+            if signals.get("candidate_outcomes"):
+                st.caption(
+                    "Possible outcomes are name-based hints only. Confirm that a "
+                    "field truly represents the outcome you want to understand."
+                )
+                st.dataframe(
+                    pd.DataFrame(signals["candidate_outcomes"]).rename(
+                        columns={
+                            "column": "Possible outcome",
+                            "type": "Inferred type",
+                            "distinct_values": "Distinct values",
+                            "non_missing": "Non-missing rows",
+                        }
+                    ),
+                    hide_index=True,
+                    use_container_width=True,
+                )
 
     with quality_tab:
         st.markdown('<div id="analysis-quality"></div>', unsafe_allow_html=True)
