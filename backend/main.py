@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from google.api_core.exceptions import GoogleAPIError
 from google.genai.errors import APIError as GoogleGenAIAPIError
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -17,10 +17,12 @@ from graph import build_graph
 from nodes import (
     analysis_chat_node,
     analysis_investigations_node,
-    collection_research_chat_node,
-    collection_research_node,
+    business_research_chat_node,
+    descriptive_narrative_node,
     hygiene_node,
+    post_analysis_diagnostics_node,
     reasoning_node,
+    validate_business_record_plan,
 )
 from tools import DataProfiler
 
@@ -54,19 +56,6 @@ class ReasoningRequest(ProfileAnalysisRequest):
     objective: str = Field(min_length=1, max_length=2000)
 
 
-class CollectionResearchRequest(BaseModel):
-    problem: str = Field(min_length=1, max_length=2500)
-    context: str = Field(default="", max_length=1000)
-    constraints: str = Field(default="", max_length=1000)
-
-    @field_validator("problem")
-    @classmethod
-    def problem_must_not_be_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Describe the problem you want to understand or solve.")
-        return value.strip()
-
-
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=4000)
@@ -75,19 +64,22 @@ class ChatMessage(BaseModel):
 class AnalysisChatRequest(ProfileAnalysisRequest):
     question: str = Field(min_length=1, max_length=2000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=12)
+    business_context: str = Field(default="", max_length=2000)
 
 
-class CollectionResearchChatRequest(BaseModel):
-    problem: str = Field(min_length=1, max_length=2500)
-    context: str = Field(default="", max_length=12000)
-    history: list[ChatMessage] = Field(default_factory=list, max_length=20)
+class PostAnalysisDiagnosticRequest(ProfileAnalysisRequest):
+    business_context: str = Field(default="", max_length=2000)
 
-    @field_validator("problem")
-    @classmethod
-    def research_problem_must_not_be_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Describe the research question you want to explore.")
-        return value.strip()
+
+class DescriptiveNarrativeRequest(BaseModel):
+    summary: dict = Field(min_length=1)
+    business_context: str = Field(default="", max_length=2000)
+
+
+class BusinessResearchChatRequest(BaseModel):
+    history: list[ChatMessage] = Field(min_length=1, max_length=20)
+    finalize: bool = False
+    current_plan: dict | None = None
 
 
 @app.exception_handler(GoogleAPIError)
@@ -138,40 +130,75 @@ def reason_about_dataset(request: ReasoningRequest):
     return reasoning_node(request.profile, request.objective)
 
 
-@app.post("/collection-research")
-def research_data_collection(request: CollectionResearchRequest):
-    return collection_research_node(
-        request.problem,
-        request.context,
-        request.constraints,
+@app.post("/analysis-chat")
+def chat_about_analysis(request: AnalysisChatRequest):
+    history = [message.model_dump() for message in request.history]
+    return analysis_chat_node(
+        request.profile,
+        request.question,
+        history,
+        request.business_context,
     )
 
 
-@app.post("/collection-research-chat")
-def chat_about_data_collection(request: CollectionResearchChatRequest):
+@app.post("/business-research-chat")
+def chat_about_business_records(request: BusinessResearchChatRequest):
     history = [message.model_dump() for message in request.history]
+    if history[-1]["role"] != "user":
+        raise HTTPException(
+            status_code=422,
+            detail="The latest conversation message must be from the user.",
+        )
+    current_plan = request.current_plan
+    if current_plan is not None:
+        try:
+            current_plan = validate_business_record_plan(current_plan)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
     try:
-        return collection_research_chat_node(
-            request.problem,
+        return business_research_chat_node(
             history,
-            request.context,
+            request.finalize,
+            current_plan,
         )
     except ValueError as error:
         raise HTTPException(
             status_code=502,
-            detail=f"Could not validate the research assistant response: {error}",
+            detail=f"Could not validate the business research response: {error}",
         ) from error
-
-
-@app.post("/analysis-chat")
-def chat_about_analysis(request: AnalysisChatRequest):
-    history = [message.model_dump() for message in request.history]
-    return analysis_chat_node(request.profile, request.question, history)
 
 
 @app.post("/analysis-investigations")
 def generate_analysis_investigations(request: ProfileAnalysisRequest):
     return analysis_investigations_node(request.profile)
+
+
+@app.post("/post-analysis-diagnostics")
+def generate_post_analysis_diagnostics(request: PostAnalysisDiagnosticRequest):
+    try:
+        return post_analysis_diagnostics_node(
+            request.profile,
+            request.business_context,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not validate the post-analysis diagnostic report: {error}",
+        ) from error
+
+
+@app.post("/descriptive-narrative")
+def generate_descriptive_narrative(request: DescriptiveNarrativeRequest):
+    try:
+        return descriptive_narrative_node(
+            request.summary,
+            request.business_context,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not validate the descriptive narrative: {error}",
+        ) from error
 
 
 @app.post("/run")

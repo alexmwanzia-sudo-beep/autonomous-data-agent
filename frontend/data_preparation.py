@@ -1,43 +1,25 @@
 
 from io import BytesIO
 import hashlib
-import json
 import os
 from pathlib import PurePosixPath
 import re
 import zipfile
 
 import pandas as pd
-import requests
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from diagnostic_discovery import render_diagnostic_discovery
-from source_strategy import render_source_strategy
+from business_record_keeper import render_business_record_keeper
 
-API_BASE_URL = os.getenv("AGENT_API_URL", "http://localhost:8000").rstrip("/")
-FIELD_COLUMNS = [
-    "Field name",
-    "What this field means",
-    "Data type",
-    "Required?",
-    "Unit",
-    "Example or allowed values",
-]
-DATA_TYPES = ["Text", "Number", "Date / time", "Category", "Yes / no"]
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 MAX_ARCHIVE_EXTRACTED_CHARACTERS = 1_000_000
 MAX_ARCHIVE_FILES = 10_000
-MAX_RESEARCH_CONTEXT_CHARACTERS = 12_000
 SUPPORTED_IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 SUPPORTED_DOCUMENT_TYPES = {".txt", ".md", ".pdf"}
-
-
-class ResearchServiceError(RuntimeError):
-    """An HTTP error returned by the research service."""
 
 
 def _validated_archive(archive_bytes: bytes) -> zipfile.ZipFile:
@@ -218,119 +200,6 @@ def inspect_document_archive(
     return pd.DataFrame(rows)
 
 
-def request_collection_research(
-    problem: str,
-    history: list[dict[str, str]],
-    context: str = "",
-) -> dict:
-    payload = {
-        "problem": problem,
-        "history": history,
-    }
-    if context:
-        payload["context"] = context
-    response = requests.post(
-        f"{API_BASE_URL}/collection-research-chat",
-        json=payload,
-        timeout=(5, 45),
-    )
-    try:
-        response.raise_for_status()
-    except requests.HTTPError as error:
-        try:
-            response_body = response.json()
-        except ValueError:
-            response_body = {}
-        detail = (
-            response_body.get("detail")
-            if isinstance(response_body, dict)
-            else None
-        )
-        if not isinstance(detail, str) or not detail.strip():
-            detail = response.reason or "The service could not complete the request."
-        raise ResearchServiceError(
-            f"Research service returned HTTP {response.status_code}: {detail}"
-        ) from error
-    result = response.json()
-    if (
-        not isinstance(result, dict)
-        or not isinstance(result.get("message"), str)
-        or not result["message"].strip()
-        or not isinstance(result.get("ready"), bool)
-    ):
-        raise ValueError("The research service returned an invalid response.")
-    return {
-        "message": result["message"].strip(),
-        "ready": result["ready"],
-    }
-
-
-def build_collection_research_context(
-    phase1_profile: dict | None,
-    phase2_plan: dict | None,
-) -> str:
-    """Select business planning details for an explicitly opted-in AI request."""
-    context = {}
-    if phase1_profile:
-        context["phase1_diagnostic"] = {
-            key: phase1_profile.get(key)
-            for key in (
-                "business_context",
-                "problem_and_decision",
-                "success_metrics",
-                "records_and_evidence",
-                "constraints",
-                "decision_criteria",
-            )
-            if phase1_profile.get(key)
-        }
-    if phase2_plan:
-        context["phase2_source_audit"] = {
-            key: phase2_plan.get(key)
-            for key in (
-                "sources",
-                "primary_collection_plan",
-                "sharing_barriers",
-                "privacy_requirements",
-                "fallback_strategy",
-                "handling_protocol",
-            )
-            if phase2_plan.get(key)
-        }
-    if not context:
-        return ""
-    serialized = json.dumps(context, ensure_ascii=False)
-    if len(serialized) > MAX_RESEARCH_CONTEXT_CHARACTERS:
-        raise ValueError(
-            "The saved diagnostic and source audit exceed the research context "
-            f"limit of {MAX_RESEARCH_CONTEXT_CHARACTERS:,} characters. Shorten "
-            "the source notes before including them."
-        )
-    return serialized
-
-
-def format_research_brief(
-    research_question: str,
-    messages: list[dict[str, str]],
-) -> str:
-    """Create a portable Markdown brief that preserves the research context."""
-    transcript = []
-    for message in messages:
-        role = message.get("role", "").strip().casefold()
-        content = message.get("content", "").strip()
-        if not content or role not in {"user", "assistant"}:
-            continue
-        heading = "Researcher" if role == "user" else "Research assistant"
-        transcript.append(f"### {heading}\n\n{content}")
-    return (
-        "# Research and Data Collection Brief\n\n"
-        f"## Original research question\n\n{research_question.strip()}\n\n"
-        "## Conversation and recommendations\n\n"
-        + "\n\n".join(transcript)
-        + "\n"
-    )
-
-
 def suggest_column_names(columns) -> list[str]:
     names = []
     used = set()
@@ -445,226 +314,6 @@ def prepare_table(
         "empty_columns": removed_empty_columns,
         "duplicate_rows": removed_duplicate_rows,
     }
-
-
-def _render_collection_planning() -> None:
-    st.subheader("Plan what to collect")
-    st.write(
-        "Describe what you are trying to understand. You can explore the question "
-        "with the research assistant before deciding what information to collect."
-    )
-    goal = st.text_area(
-        "What do you want to understand?",
-        key="prep_collection_goal",
-        placeholder="For example: understand which factors are linked to late deliveries.",
-        max_chars=1000,
-    )
-    st.markdown("**Explore your research question with the assistant**")
-    st.write(
-        "Discuss what you are trying to learn. The assistant will ask follow-up "
-        "questions, then recommend the kinds of evidence and data that could help. "
-        "That might be interviews, observations, documents, measurements, records, "
-        "or a combination—not necessarily a spreadsheet. It can suggest source "
-        "leads to verify, but it does not search the web or verify providers."
-    )
-    include_context = st.checkbox(
-        "Include my saved Phase 1 diagnostic and Phase 2 source audit",
-        value=False,
-        disabled=not (
-            st.session_state.get("phase1_diagnostic_profile")
-            or st.session_state.get("phase2_sourcing_plan")
-        ),
-        key="prep_research_include_context",
-        help=(
-            "When enabled, these saved planning notes are sent to the configured "
-            "AI provider with your question. Uploaded datasets are not included."
-        ),
-    )
-    research_context = ""
-    context_error = None
-    if include_context:
-        try:
-            research_context = build_collection_research_context(
-                st.session_state.get("phase1_diagnostic_profile"),
-                st.session_state.get("phase2_sourcing_plan"),
-            )
-        except ValueError as error:
-            context_error = str(error)
-            st.error(context_error)
-    research_signature = json.dumps(
-        [goal.strip(), research_context],
-        ensure_ascii=False,
-    )
-    if st.session_state.get("prep_research_signature") != research_signature:
-        st.session_state.pop("prep_research_messages", None)
-        st.session_state.pop("prep_research_ready", None)
-    if st.button(
-        "Start research conversation",
-        type="primary",
-        key="prep_research_start",
-        disabled=not goal.strip() or context_error is not None,
-    ):
-        try:
-            with st.spinner("Thinking about a useful first question..."):
-                result = request_collection_research(
-                    goal.strip(),
-                    [],
-                    research_context,
-                )
-            st.session_state["prep_research_messages"] = [
-                {"role": "user", "content": goal.strip()},
-                {"role": "assistant", "content": result["message"]},
-            ]
-            st.session_state["prep_research_ready"] = result["ready"]
-            st.session_state["prep_research_signature"] = research_signature
-        except requests.Timeout:
-            st.error(
-                "The research assistant timed out. Check that the backend is "
-                "running and its model/API configuration is valid, then try again."
-            )
-        except ResearchServiceError as error:
-            st.error(str(error))
-            st.caption(
-                "The backend was reached, but its AI provider request failed. "
-                "Check the backend terminal for the provider error details."
-            )
-        except requests.RequestException as error:
-            st.error(f"Could not reach the research assistant: {error}")
-        except (KeyError, TypeError, ValueError) as error:
-            st.error(f"Could not read the research assistant's response: {error}")
-
-    research_messages = st.session_state.get("prep_research_messages", [])
-    if research_messages and st.session_state.get("prep_research_signature") == research_signature:
-        for message in research_messages:
-            with st.chat_message(message["role"]):
-                st.markdown(message["content"])
-        if st.session_state.get("prep_research_ready"):
-            st.success("The assistant has summarized its current data and evidence recommendations.")
-            research_brief = format_research_brief(
-                goal.strip(),
-                research_messages,
-            )
-            st.download_button(
-                "Download research brief (Markdown)",
-                research_brief.encode("utf-8"),
-                file_name="research_data_brief.md",
-                mime="text/markdown",
-                key="prep_download_research_plan",
-            )
-            st.caption(
-                "The conversation can continue. Verify recommendations with relevant "
-                "experts and check consent, privacy, access, and local requirements."
-            )
-        follow_up = st.chat_input(
-            "Answer the assistant or ask a follow-up question",
-            key="prep_research_chat_input",
-        )
-        if follow_up:
-            updated_history = research_messages + [
-                {"role": "user", "content": follow_up.strip()}
-            ]
-            try:
-                with st.spinner("Considering your answer..."):
-                    result = request_collection_research(
-                        goal.strip(),
-                        updated_history,
-                        research_context,
-                    )
-                st.session_state["prep_research_messages"] = updated_history + [
-                    {"role": "assistant", "content": result["message"]}
-                ]
-                st.session_state["prep_research_ready"] = result["ready"]
-                st.rerun()
-            except requests.Timeout:
-                st.error(
-                    "The research assistant timed out. Check that the backend is "
-                    "running and its model/API configuration is valid, then try again."
-                )
-            except ResearchServiceError as error:
-                st.error(str(error))
-                st.caption(
-                    "The backend was reached, but its AI provider request failed. "
-                    "Check the backend terminal for the provider error details."
-                )
-            except requests.RequestException as error:
-                st.error(f"Could not reach the research assistant: {error}")
-            except (KeyError, TypeError, ValueError) as error:
-                st.error(f"Could not read the research assistant's response: {error}")
-    else:
-        st.caption(
-            "When there is enough context, the assistant will summarize what to "
-            "collect, why it matters, and practical ways to gather it."
-        )
-    with st.expander("Optional: create a structured data-entry template (CSV)"):
-        st.caption(
-            "Use this only if a row-and-column format suits your research. Other "
-            "projects may need interviews, observations, documents, images, or other evidence."
-        )
-        st.markdown("**Describe the fields you plan to collect**")
-        initial_dictionary = pd.DataFrame(
-            [{
-                "Field name": "",
-                "What this field means": "",
-                "Data type": DATA_TYPES[0],
-                "Required?": False,
-                "Unit": "",
-                "Example or allowed values": "",
-            }],
-            columns=FIELD_COLUMNS,
-        )
-        dictionary = st.data_editor(
-            initial_dictionary,
-            key="prep_collection_dictionary",
-            num_rows="dynamic",
-            hide_index=True,
-            use_container_width=True,
-            column_config={
-                "Data type": st.column_config.SelectboxColumn(
-                    "Data type",
-                    options=DATA_TYPES,
-                    required=True,
-                ),
-                "Required?": st.column_config.CheckboxColumn("Required?"),
-            },
-        )
-        field_names = [
-            str(value).strip()
-            for value in dictionary["Field name"].tolist()
-            if pd.notna(value) and str(value).strip()
-        ]
-        dictionary_complete = (
-            len(field_names) == len(dictionary)
-            and validate_column_names(field_names) is None
-        )
-        if dictionary_complete and field_names:
-            template = pd.DataFrame(columns=field_names).to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                "Download blank data-entry template (CSV)",
-                template,
-                file_name="data_collection_template.csv",
-                mime="text/csv",
-                key="prep_download_template",
-            )
-            st.download_button(
-                "Download field guide (CSV)",
-                dictionary.to_csv(index=False).encode("utf-8-sig"),
-                file_name="data_dictionary.csv",
-                mime="text/csv",
-                key="prep_download_dictionary",
-            )
-        else:
-            st.info("Add a name for every field before downloading the templates.")
-
-        with st.expander("Collection checklist"):
-            st.markdown(
-                "- Give each field one clear meaning; record units such as dollars or kilograms.\n"
-                "- Agree on date formats and allowed category values before collection.\n"
-                "- Use a consistent way to record unknown or unanswered values.\n"
-                "- Avoid collecting names, contact details, or other personal information "
-                "unless it is necessary and authorized.\n"
-                "- Check that the data covers the people, places, and time period relevant "
-                "to your question."
-            )
 
 
 def _render_file_preparation() -> None:
@@ -886,41 +535,16 @@ def _render_file_preparation() -> None:
         )
 
 
-def _render_collection_guide() -> None:
-    diagnostic_tab, sourcing_tab, preparation_tab, planning_tab = st.tabs(
-        [
-            "Phase 1: Diagnostic discovery",
-            "Phase 2: Sourcing strategy",
-            "Phase 3: Collection & preparation",
-            "Research assistant & collection planning",
-        ]
-    )
-    with diagnostic_tab:
-        render_diagnostic_discovery()
-    with sourcing_tab:
-        render_source_strategy()
-    with preparation_tab:
-        from collection_preparation import render_collection_preparation
-
-        render_collection_preparation()
-    with planning_tab:
-        _render_collection_planning()
-
-
 def render_data_preparation() -> None:
-    st.header("Data Collection & Preparation")
+    st.header("Research and Data Collection")
     st.write(
-        "Plan consistent data collection, create a field guide and blank template, "
-        "or prepare a separate working copy of an existing spreadsheet."
+        "Talk through how your business works, identify the information that matters, "
+        "and get practical sheets for collecting it."
     )
-    st.warning(
-        "This module is independent of Analysis: it will not replace or modify any "
-        "dataset already loaded there."
+    record_tab, preparation_tab = st.tabs(
+        ["Understand my business", "Check an existing spreadsheet"]
     )
-    collection_tab, preparation_tab = st.tabs(
-        ["Plan collection & download templates", "Prepare an existing file"]
-    )
-    with collection_tab:
-        _render_collection_guide()
+    with record_tab:
+        render_business_record_keeper()
     with preparation_tab:
         _render_file_preparation()

@@ -624,6 +624,8 @@ class DataProfiler:
             "parseable_ratio": float(ratio),
         }
 
+
+
     @classmethod
     def _parse_decorated_number(cls, value: str) -> Optional[float]:
         text = value.strip()

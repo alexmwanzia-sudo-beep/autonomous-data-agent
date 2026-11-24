@@ -22,11 +22,19 @@ from analysis_time_series import analyze_time_series
 from analysis_recommendations import build_analysis_recommendations
 from cleaning import apply_cleaning_actions
 from data_preparation import render_data_preparation
+from descriptive_analysis import (
+    render_descriptive_analysis as render_descriptive_analytics,
+)
+from post_analysis_diagnostics import (
+    render_supporting_profile_signals,
+)
 
 API_BASE_URL = os.getenv("AGENT_API_URL", "http://localhost:8000").rstrip("/")
 PAGES = (
     "Analysis",
-    "Data Collection & Preparation",
+    "Post-Analysis Diagnostics",
+    "Descriptive Analysis",
+    "Research and Data Collection",
     "Cleaning",
     "Reason & Modeling",
 )
@@ -49,6 +57,14 @@ def render_analysis_theme() -> None:
             border: 1px solid #dfe5ec;
             border-radius: 6px;
             padding: 0.85rem 1rem;
+        }
+        [data-testid="stMetricLabel"],
+        [data-testid="stMetricLabel"] * {
+            color: #344054 !important;
+        }
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricValue"] * {
+            color: #101828 !important;
         }
         [data-testid="stDataFrame"] {
             border: 1px solid #dfe5ec;
@@ -272,11 +288,11 @@ def selected_sensitive_columns() -> set[str]:
     }
 
 
-def render_analysis_chat(profile: dict) -> None:
-    st.subheader("Ask about this analysis")
+def render_analysis_chat(profile: dict, business_context: str = "") -> None:
+    st.subheader("Discuss the findings")
     st.write(
-        "Ask the model to explain profile findings, compare columns, or clarify "
-        "what a diagnostic means. It answers from the profile, not the raw dataset."
+        "Ask follow-up questions about the data, business implications, or next "
+        "checks. Answers use the sanitized profile, not raw dataset rows."
     )
     sensitive_columns = selected_sensitive_columns()
     if sensitive_columns:
@@ -285,7 +301,11 @@ def render_analysis_chat(profile: dict) -> None:
             "profile sent to the model."
         )
     st.caption("Avoid including personal or sensitive data in your questions.")
-    privacy_signature = tuple(sorted(sensitive_columns))
+    privacy_signature = (
+        st.session_state.get("dataset_signature"),
+        tuple(sorted(sensitive_columns)),
+        business_context.strip(),
+    )
     if st.session_state.get("analysis_chat_privacy_signature") != privacy_signature:
         st.session_state["analysis_chat_history"] = []
         st.session_state["analysis_chat_privacy_signature"] = privacy_signature
@@ -295,7 +315,7 @@ def render_analysis_chat(profile: dict) -> None:
             st.markdown(message["content"])
 
     question = st.chat_input(
-        "Ask a question about the profile...",
+        "Ask about a finding, business meaning, or next step...",
         key="analysis_chat_input",
     )
     if not question:
@@ -310,6 +330,7 @@ def render_analysis_chat(profile: dict) -> None:
                     "profile": profile_for_model(profile, sensitive_columns),
                     "question": question.strip(),
                     "history": history_for_request,
+                    "business_context": business_context.strip(),
                 },
             )
         answer = result.get("answer")
@@ -340,8 +361,63 @@ def request_analysis_investigations(profile: dict) -> dict:
     return response
 
 
+def request_post_analysis_diagnostics(
+    profile: dict,
+    business_context: str,
+) -> dict:
+    response = post_json(
+        "/post-analysis-diagnostics",
+        {
+            "profile": profile_for_model(profile, selected_sensitive_columns()),
+            "business_context": business_context,
+        },
+        timeout=(5, 300),
+    )
+    expected_lists = (
+        "findings",
+        "recommended_next_steps",
+        "questions_to_validate",
+        "limitations",
+    )
+    if (
+        response.get("status") != "complete"
+        or not isinstance(response.get("executive_summary"), str)
+        or not response["executive_summary"].strip()
+        or any(not isinstance(response.get(field), list) for field in expected_lists)
+    ):
+        raise ValueError("The assistant returned an invalid diagnostic report.")
+    return response
+
+
+def request_descriptive_narrative(
+    summary: dict,
+    business_context: str,
+) -> dict:
+    response = post_json(
+        "/descriptive-narrative",
+        {"summary": summary, "business_context": business_context},
+        timeout=(5, 300),
+    )
+    list_fields = (
+        "trends",
+        "segment_drivers",
+        "seasonality",
+        "business_implications",
+        "next_questions",
+        "limitations",
+    )
+    if (
+        response.get("status") != "complete"
+        or not isinstance(response.get("executive_summary"), str)
+        or not response["executive_summary"].strip()
+        or any(not isinstance(response.get(field), list) for field in list_fields)
+    ):
+        raise ValueError("The assistant returned an invalid descriptive narrative.")
+    return response
+
+
 def render_analysis_investigations() -> None:
-    st.subheader("Questions and investigations raised by this profile")
+    st.subheader("Optional AI-generated investigation questions")
     st.write(
         "These are evidence-led hypotheses for you to investigate—not confirmed "
         "data defects or causal conclusions. The assistant only received the "
@@ -3272,8 +3348,8 @@ def render_analysis() -> None:
     render_analysis_theme()
     st.header("1. Analysis")
     st.write(
-        "Upload a CSV and generate its profile first. Investigation questions are "
-        "an optional, separate model request."
+        "Upload a CSV and generate its profile. Review the profile and analysis "
+        "results before moving to Post-Analysis Diagnostics."
     )
     uploaded_file = st.file_uploader("Choose a CSV dataset", type=["csv"], key="dataset_upload")
     if uploaded_file is None and "uploaded_dataset" not in st.session_state:
@@ -3294,6 +3370,9 @@ def render_analysis() -> None:
                     "readiness_",
                     "anomaly_",
                     "cohort_",
+                    "diagnostic_review_",
+                    "diagnostic_limit_",
+                    "descriptive_analysis_",
                 )):
                     st.session_state.pop(key, None)
             for key in (
@@ -3308,6 +3387,14 @@ def render_analysis() -> None:
                 "analysis_investigations",
                 "analysis_investigations_signature",
                 "analysis_investigations_error",
+                "post_analysis_report",
+                "post_analysis_report_signature",
+                "post_analysis_report_error",
+                "descriptive_analysis_summary",
+                "descriptive_analysis_signature",
+                "descriptive_analysis_report",
+                "descriptive_analysis_report_signature",
+                "descriptive_analysis_error",
                 "analysis_numeric_column",
                 "analysis_numeric_log_scale",
                 "analysis_category_column",
@@ -3389,6 +3476,14 @@ def render_analysis() -> None:
             st.session_state.pop("analysis_investigations", None)
             st.session_state.pop("analysis_investigations_signature", None)
             st.session_state.pop("analysis_investigations_error", None)
+            st.session_state.pop("post_analysis_report", None)
+            st.session_state.pop("post_analysis_report_signature", None)
+            st.session_state.pop("post_analysis_report_error", None)
+            st.session_state.pop("descriptive_analysis_summary", None)
+            st.session_state.pop("descriptive_analysis_signature", None)
+            st.session_state.pop("descriptive_analysis_report", None)
+            st.session_state.pop("descriptive_analysis_report_signature", None)
+            st.session_state.pop("descriptive_analysis_error", None)
         except requests.RequestException as error:
             st.error(f"Could not reach the backend: {error}")
         except (KeyError, TypeError, ValueError) as error:
@@ -3397,16 +3492,170 @@ def render_analysis() -> None:
     if "profile" in st.session_state:
         st.divider()
         render_profile(st.session_state["profile"], dataset)
-        st.divider()
+
+
+def render_post_analysis() -> None:
+    render_analysis_theme()
+    st.header("2. Post-Analysis Diagnostics")
+    profile = st.session_state.get("profile")
+    if not isinstance(profile, dict):
+        st.info("Generate a data profile on the Analysis page before continuing.")
+        return
+
+    st.write(
+        "Discuss the analysis in depth: what the profile supports, how the findings "
+        "could matter to your business, what is uncertain, and what to examine next."
+    )
+    st.caption(
+        "Only the sanitized profile and the optional context below are sent for this "
+        "discussion; raw dataset rows are not sent. Avoid private or confidential details."
+    )
+    sensitive_columns = selected_sensitive_columns()
+    if sensitive_columns:
+        st.info(
+            f"{len(sensitive_columns)} sensitive field(s) will be excluded from "
+            "the profile sent for this discussion."
+        )
+    with st.form("post_analysis_diagnostics_form"):
+        business_context = st.text_area(
+            "Business context or decision you care about (optional)",
+            key="post_analysis_business_context",
+            max_chars=2000,
+            placeholder=(
+                "For example: We want to understand which products are worth "
+                "restocking, but we have not tracked supplier lead times."
+            ),
+            help="Do not include customer names, personal identifiers, or confidential details.",
+        )
+        submitted = st.form_submit_button(
+            "Generate deep analysis discussion",
+            type="primary",
+        )
+
+    report_signature = (
+        st.session_state.get("dataset_signature"),
+        business_context.strip(),
+        tuple(sorted(sensitive_columns)),
+    )
+    if submitted:
+        try:
+            with st.spinner("Connecting the analysis findings to your business context..."):
+                report = request_post_analysis_diagnostics(
+                    profile,
+                    business_context.strip(),
+                )
+            st.session_state["post_analysis_report"] = report
+            st.session_state["post_analysis_report_signature"] = report_signature
+            st.session_state.pop("post_analysis_report_error", None)
+        except requests.Timeout:
+            st.session_state["post_analysis_report_error"] = (
+                "The diagnostic discussion took too long. Your profile is saved; "
+                "submit again to retry."
+            )
+        except requests.RequestException as error:
+            st.session_state["post_analysis_report_error"] = (
+                f"Could not generate the diagnostic discussion: {error}"
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            st.session_state["post_analysis_report_error"] = (
+                f"Could not read the diagnostic discussion: {error}"
+            )
+
+    report_error = st.session_state.get("post_analysis_report_error")
+    if report_error:
+        st.error(report_error)
+    report = st.session_state.get("post_analysis_report")
+    if (
+        report
+        and st.session_state.get("post_analysis_report_signature")
+        == report_signature
+    ):
+        st.subheader("Overall reading")
+        st.info(report["executive_summary"])
+        st.caption(
+            "Evidence is separated from interpretation. Business implications are "
+            "possibilities to validate, not confirmed causes or outcomes."
+        )
+
+        st.subheader("What the data shows and what it could mean")
+        if not report["findings"]:
+            st.info(
+                "The profile did not support distinct findings for a deeper discussion. "
+                "Add relevant business context or inspect the supporting signals below."
+            )
+        for index, finding in enumerate(report["findings"], start=1):
+            with st.expander(
+                f"{finding['priority']} review priority · {finding['title']}",
+                expanded=index == 1,
+            ):
+                st.markdown(f"**Evidence in the profile:** {finding['evidence']}")
+                st.markdown(
+                    f"**Data interpretation:** {finding['data_interpretation']}"
+                )
+                st.markdown(
+                    f"**Possible business meaning:** {finding['business_interpretation']}"
+                )
+                st.markdown(
+                    f"**Question to validate:** {finding['validation_question']}"
+                )
+
+        st.subheader("Recommended next checks")
+        for step in report["recommended_next_steps"]:
+            st.markdown(
+                f"- **{step['priority']} review priority — {step['action']}** "
+                f"{step['reason']}"
+            )
+
+        st.subheader("Questions to discuss")
+        for question in report["questions_to_validate"]:
+            st.markdown(f"- {question}")
+
+        st.subheader("What this profile cannot tell us")
+        for limitation in report["limitations"]:
+            st.markdown(f"- {limitation}")
+    elif st.session_state.get("post_analysis_report"):
+        st.info("The dataset, business context, or privacy settings changed. Regenerate the discussion.")
+
+    st.divider()
+    render_analysis_chat(profile, business_context.strip())
+    st.divider()
+    with st.expander("Supporting profile signals", expanded=False):
+        render_supporting_profile_signals(
+            profile,
+            st.session_state.get("dataset_signature", "profile"),
+        )
+    with st.expander("Additional concise investigation questions", expanded=False):
         render_analysis_investigations()
-        st.divider()
-        render_analysis_chat(st.session_state["profile"])
+
+
+def render_descriptive() -> None:
+    render_analysis_theme()
+    st.header("Descriptive Analysis")
+    dataset = st.session_state.get("uploaded_dataset")
+    profile = st.session_state.get("profile")
+    if not isinstance(dataset, pd.DataFrame) or not isinstance(profile, dict):
+        st.info("Upload a dataset and generate its profile on the Analysis page first.")
+        return
+
+    column_names = profile.get("metadata", {}).get("column_names", [])
+    if len(column_names) == len(dataset.columns):
+        dataset = dataset.copy()
+        dataset.columns = column_names
+    render_descriptive_analytics(
+        dataset,
+        profile,
+        st.session_state.get("dataset_signature", "dataset"),
+        selected_sensitive_columns(),
+        st.session_state.get("column_dictionary", {}),
+        request_descriptive_narrative,
+    )
 
 
 def render_cleaning() -> None:
-    st.header("2. Cleaning")
+    st.header("3. Cleaning")
     st.write(
-        "Use the findings from Analysis to choose explicit cleaning actions. "
+        "Use findings from Analysis and Post-Analysis Diagnostics to choose "
+        "explicit cleaning actions. "
         "The uploaded dataset stays unchanged; changes are made to a separate copy."
     )
     profile = st.session_state.get("profile")
@@ -3645,7 +3894,7 @@ def render_cleaning() -> None:
 
 
 def render_reasoning_modeling() -> None:
-    st.header("3. Reason & Modeling")
+    st.header("4. Reason & Modeling")
     st.write(
         "Ask the model to interpret the profile for a specific goal and suggest an "
         "appropriate modeling approach. This produces guidance only; it does not train a model."
@@ -3699,8 +3948,12 @@ page = st.sidebar.selectbox("Workflow", PAGES)
 
 if page == "Analysis":
     render_analysis()
-elif page == "Data Collection & Preparation":
+elif page == "Research and Data Collection":
     render_data_preparation()
+elif page == "Post-Analysis Diagnostics":
+    render_post_analysis()
+elif page == "Descriptive Analysis":
+    render_descriptive()
 elif page == "Cleaning":
     render_cleaning()
 else:
