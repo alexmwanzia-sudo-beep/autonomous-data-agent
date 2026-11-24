@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -19,8 +20,24 @@ from analysis_advanced import (
 from causal_analysis import map_conditional_target_relationships
 from analysis_statistics import screen_target_associations
 from analysis_time_series import analyze_time_series
-from analysis_recommendations import build_analysis_recommendations
-from cleaning import apply_cleaning_actions
+from analysis_recommendations import (
+    build_analysis_recommendations,
+    coerce_currency_columns,
+    coerce_year_columns,
+    data_readiness_score,
+    parse_analysis_dates,
+)
+from cleaning import (
+    apply_cleaning_actions,
+    apply_stage1_actions,
+    apply_reviewed_action,
+    build_comparison_report,
+    build_data_dictionary,
+    build_baseline_report,
+    detect_stage_issues,
+    detect_stage1_issues,
+    quality_metrics,
+)
 from data_preparation import render_data_preparation
 from descriptive_analysis import (
     render_descriptive_analysis as render_descriptive_analytics,
@@ -44,6 +61,73 @@ def explain_to_user(message: str) -> None:
     st.info(f"**Interpretation:** {message}")
 
 
+def render_adip_theme() -> None:
+    """Apply the shared navy-and-teal visual system to ADIP workspaces."""
+    st.markdown(
+        """
+        <style>
+        [data-testid="stAppViewContainer"] {
+            background: #0b1425;
+            color: #e7eefb;
+        }
+        [data-testid="stHeader"] { background: rgba(11, 20, 37, .96); }
+        [data-testid="stSidebar"] {
+            background: #111f34;
+            border-right: 1px solid #263d5a;
+        }
+        [data-testid="stAppViewContainer"] .main .block-container {
+            max-width: 1680px;
+            padding-top: 1.15rem;
+        }
+        [data-testid="stMetric"] {
+            background: #152840;
+            border: 1px solid #294563;
+            border-radius: 9px;
+            padding: .8rem 1rem;
+        }
+        [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * {
+            color: #91a8c4 !important;
+        }
+        [data-testid="stMetricValue"], [data-testid="stMetricValue"] * {
+            color: #35d4c0 !important;
+        }
+        [data-testid="stDataFrame"] {
+            border: 1px solid #294563;
+            border-radius: 8px;
+        }
+        [data-testid="stTextInput"] input,
+        [data-testid="stTextArea"] textarea,
+        [data-testid="stNumberInput"] input {
+            background: #0f1d30;
+            color: #e7eefb;
+            border-color: #294563;
+        }
+        [data-testid="stTabs"] button[aria-selected="true"] {
+            color: #35d4c0;
+            border-bottom-color: #24cdb8;
+        }
+        [data-testid="stExpander"] {
+            background: #12243a;
+            border: 1px solid #294563;
+            border-radius: 8px;
+        }
+        [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+        [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+            background: #0f1d30;
+            border-color: #294563;
+        }
+        div.stButton > button { border-color: #294563; }
+        div.stButton > button[kind="primary"] {
+            background: #24cdb8;
+            color: #071727;
+            border: 0;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_analysis_theme() -> None:
     st.markdown(
         """
@@ -52,26 +136,83 @@ def render_analysis_theme() -> None:
             max-width: 1680px;
             padding-top: 1.25rem;
         }
+        .dataset-health-ribbon {
+            position: sticky;
+            top: 0;
+            z-index: 1000;
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 0.65rem;
+            padding: 0.75rem;
+            margin: 0.25rem 0 1.25rem;
+            background: rgba(18, 36, 58, 0.96);
+            border: 1px solid #294563;
+            border-radius: 0.75rem;
+            backdrop-filter: blur(12px);
+        }
+        .dataset-health-kpi {
+            min-width: 0;
+            padding: 0.35rem 0.6rem;
+            border-left: 2px solid #24cdb8;
+        }
+        .dataset-health-kpi span {
+            display: block;
+            color: #91a8c4;
+            font-size: 0.78rem;
+        }
+        .dataset-health-kpi strong {
+            display: block;
+            color: #e7eefb;
+            font-size: 1.15rem;
+            font-weight: 650;
+            white-space: nowrap;
+        }
+        .severity-ribbon {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 0.65rem;
+            margin: 0.75rem 0;
+        }
+        .severity-card {
+            padding: 0.65rem 0.8rem;
+            color: #e7eefb;
+            background: #152840;
+            border: 1px solid #294563;
+            border-top: 3px solid #24cdb8;
+            border-radius: 0.55rem;
+        }
+        .severity-card span {
+            display: block;
+            color: #91a8c4;
+            font-size: 0.8rem;
+        }
+        .severity-card strong {
+            font-size: 1.3rem;
+        }
+        @media (max-width: 800px) {
+            .dataset-health-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .severity-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
         [data-testid="stMetric"] {
-            background: #f7f9fc;
-            border: 1px solid #dfe5ec;
-            border-radius: 6px;
+            background: #152840;
+            border: 1px solid #294563;
+            border-radius: 9px;
             padding: 0.85rem 1rem;
         }
         [data-testid="stMetricLabel"],
         [data-testid="stMetricLabel"] * {
-            color: #344054 !important;
+            color: #91a8c4 !important;
         }
         [data-testid="stMetricValue"],
         [data-testid="stMetricValue"] * {
-            color: #101828 !important;
+            color: #35d4c0 !important;
         }
         [data-testid="stDataFrame"] {
-            border: 1px solid #dfe5ec;
-            border-radius: 6px;
+            border: 1px solid #294563;
+            border-radius: 8px;
         }
         [data-testid="stSidebar"] {
-            border-right: 1px solid #dfe5ec;
+            border-right: 1px solid #263d5a;
         }
         </style>
         """,
@@ -145,7 +286,7 @@ def read_csv_bytes(file_bytes: bytes) -> tuple[pd.DataFrame, str]:
     raise ValueError("The uploaded file could not be read as a CSV.")
 
 
-def parse_datetime_sample(series: pd.Series) -> bool:
+def parse_datetime_sample(series: pd.Series, column_name: str = "") -> bool:
     sample = series.dropna()
     if sample.empty:
         return False
@@ -153,10 +294,41 @@ def parse_datetime_sample(series: pd.Series) -> bool:
         positions = np.linspace(0, len(sample) - 1, num=100, dtype=int)
         sample = sample.iloc[positions]
     try:
-        parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
+        parsed = parse_analysis_dates(sample, column_name)
     except (TypeError, ValueError, OverflowError):
         return False
     return len(parsed) > 0 and parsed.notna().mean() >= 0.8
+
+
+def quick_cleaning_script(trim_columns: list[str], remove_duplicates: bool) -> str:
+    columns_literal = json.dumps(trim_columns, ensure_ascii=False)
+    duplicate_action = "cleaned = cleaned.drop_duplicates()" if remove_duplicates else ""
+    return f'''import pandas as pd
+
+source_path = "input.csv"
+output_path = "cleaned_data.csv"
+trim_columns = {columns_literal}
+
+cleaned = pd.read_csv(source_path)
+for column in trim_columns:
+    cleaned[column] = cleaned[column].map(
+        lambda value: value.strip() if isinstance(value, str) else value
+    )
+{duplicate_action}
+cleaned.to_csv(output_path, index=False)
+print(f"Saved {{len(cleaned):,}} rows to {{output_path}}")
+'''
+
+
+def numeric_sparkline(values: list[int]) -> str:
+    if not values or max(values) == 0:
+        return ""
+    glyphs = "▁▂▃▄▅▆▇█"
+    maximum = max(values)
+    return "".join(
+        glyphs[min(len(glyphs) - 1, round(value / maximum * (len(glyphs) - 1)))]
+        for value in values
+    )
 
 
 def cramers_v(left: pd.Series, right: pd.Series) -> float | None:
@@ -387,6 +559,77 @@ def request_post_analysis_diagnostics(
     ):
         raise ValueError("The assistant returned an invalid diagnostic report.")
     return response
+
+
+def render_profile_ai_brief(profile: dict, business_context: str) -> None:
+    st.subheader("Profile-specific AI analysis")
+    st.write(
+        "Generate evidence-linked findings, conditional business interpretations, "
+        "and recommended checks from this dataset's sanitized profile."
+    )
+    signature = (
+        st.session_state.get("dataset_signature"),
+        business_context.strip(),
+        tuple(sorted(selected_sensitive_columns())),
+    )
+    if st.button(
+        "Generate profile-specific analysis",
+        key="generate_profile_ai_brief",
+        type="primary",
+    ):
+        try:
+            with st.spinner("Connecting profile findings to your context..."):
+                report = request_post_analysis_diagnostics(
+                    profile,
+                    business_context.strip(),
+                )
+            st.session_state["profile_ai_brief"] = report
+            st.session_state["profile_ai_brief_signature"] = signature
+            st.session_state.pop("profile_ai_brief_error", None)
+        except requests.Timeout:
+            st.session_state["profile_ai_brief_error"] = (
+                "The AI analysis timed out. Your profile is unchanged; retry when "
+                "the model service is available."
+            )
+        except requests.RequestException as error:
+            st.session_state["profile_ai_brief_error"] = (
+                f"Could not generate the AI analysis: {error}"
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            st.session_state["profile_ai_brief_error"] = (
+                f"Could not read the AI analysis: {error}"
+            )
+
+    error = st.session_state.get("profile_ai_brief_error")
+    if error:
+        st.error(error)
+    report = st.session_state.get("profile_ai_brief")
+    if (
+        not isinstance(report, dict)
+        or st.session_state.get("profile_ai_brief_signature") != signature
+    ):
+        return
+    st.info(report["executive_summary"])
+    for finding in report["findings"]:
+        with st.expander(
+            f"{finding['priority']} review priority · {finding['title']}",
+            expanded=False,
+        ):
+            st.markdown(f"**Profile evidence:** {finding['evidence']}")
+            st.markdown(f"**Data interpretation:** {finding['data_interpretation']}")
+            st.markdown(
+                f"**Possible business meaning:** {finding['business_interpretation']}"
+            )
+            st.markdown(f"**Question to validate:** {finding['validation_question']}")
+    st.markdown("**Recommended next checks**")
+    for step in report["recommended_next_steps"]:
+        st.markdown(f"- **{step['action']}** — {step['reason']}")
+    if report["questions_to_validate"]:
+        st.markdown("**Questions to validate**")
+        for question in report["questions_to_validate"]:
+            st.markdown(f"- {question}")
+    if report["limitations"]:
+        st.caption("Limitations: " + " ".join(report["limitations"]))
 
 
 def request_descriptive_narrative(
@@ -633,12 +876,26 @@ def render_data_quality(
     )
     findings = quality.get("quality_findings", [])
     finding_counts = quality.get("quality_finding_counts", {})
-    severity_columns = st.columns(4)
-    for column, severity in zip(
-        severity_columns,
-        ("critical", "high", "medium", "low"),
-    ):
-        column.metric(severity.title(), int(finding_counts.get(severity, 0)))
+    severity_colors = {
+        "critical": "#EF4444",
+        "high": "#F59E0B",
+        "medium": "#3B82F6",
+        "low": "#8B5CF6",
+    }
+    severity_cards = "".join(
+        (
+            '<div class="severity-card" style="border-top-color:'
+            f'{severity_colors[severity]}">'
+            f"<span>{severity.title()}</span>"
+            f"<strong>{int(finding_counts.get(severity, 0))}</strong>"
+            "</div>"
+        )
+        for severity in ("critical", "high", "medium", "low")
+    )
+    st.markdown(
+        f'<div class="severity-ribbon">{severity_cards}</div>',
+        unsafe_allow_html=True,
+    )
     if findings:
         display_findings = pd.DataFrame(findings).rename(columns={
             "severity": "Severity",
@@ -662,7 +919,19 @@ def render_data_quality(
             na_position="last",
             kind="stable",
         ).drop(columns="_severity_order")
-        st.dataframe(display_findings, hide_index=True, use_container_width=True)
+        st.dataframe(
+            display_findings,
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Affected (%)": st.column_config.ProgressColumn(
+                    "Affected (%)",
+                    format="%.1f%%",
+                    min_value=0,
+                    max_value=100,
+                )
+            },
+        )
     else:
         st.success("No findings from the available profile-based screening rules.")
     for note in quality.get("quality_assessment_notes", []):
@@ -867,10 +1136,9 @@ def render_model_readiness(dataset: pd.DataFrame, column_names: list[str]) -> No
     date_options = ["None"] + [
         column_names[position]
         for position in range(len(column_names))
-        if pd.api.types.is_datetime64_any_dtype(dataset.iloc[:, position].dtype)
-        or (
-            is_categorical_dtype(dataset.iloc[:, position].dtype)
-            and parse_datetime_sample(dataset.iloc[:, position])
+        if parse_datetime_sample(
+            dataset.iloc[:, position],
+            column_names[position],
         )
     ]
     chosen_date = st.selectbox(
@@ -1279,64 +1547,69 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
     column_names = metadata.get("column_names", [str(name) for name in dataset.columns])
     dataset = dataset.copy()
     dataset.columns = column_names
-    numeric_count = sum(
-        pd.api.types.is_numeric_dtype(dtype)
-        and not pd.api.types.is_bool_dtype(dtype)
-        and not pd.api.types.is_complex_dtype(dtype)
-        for dtype in dataset.dtypes
-    )
-    categorical_count = sum(
-        is_categorical_dtype(dtype) for dtype in dataset.dtypes
-    )
     missing_share = (
         float(dataset.isna().mean().mean() * 100)
         if dataset.shape[0] and dataset.shape[1]
         else 0.0
     )
-    st.subheader("Dataset overview")
-    overview = st.columns(5)
-    overview[0].metric("Records", f"{len(dataset):,}")
-    overview[1].metric("Fields", f"{len(column_names):,}")
-    overview[2].metric("Numeric fields", f"{numeric_count:,}")
-    overview[3].metric("Categorical fields", f"{categorical_count:,}")
-    overview[4].metric("Missing cells", f"{missing_share:.1f}%")
-    analysis_sections = [
-        ("dataset_specific_tab", "Dataset-Specific Analysis", "analysis-specific"),
-        ("quality_tab", "Data Quality & Validation", "analysis-quality"),
-        ("statistical_tab", "Statistical Screening", "analysis-statistics"),
-        ("readiness_tab", "Model Readiness", "analysis-readiness"),
-        ("anomaly_tab", "Multivariate Anomalies", "analysis-anomalies"),
-        ("cohort_tab", "Representativeness", "analysis-cohorts"),
-        ("tab1", "Data Preview & Schema", "analysis-preview"),
-        ("tab2", "Numeric Diagnostics", "analysis-numeric"),
-        ("tab3", "Categorical Features", "analysis-categorical"),
-        ("tab4", "Missingness & Dynamics", "analysis-missingness"),
-        ("tab5", "Bivariate & Relationship Explorer", "analysis-relationships"),
-        ("tab6", "Time & Target Analysis", "analysis-time-target"),
-        ("tab7", "Context & Privacy", "analysis-privacy"),
-    ]
-    (
-        dataset_specific_tab,
-        quality_tab,
-        statistical_tab,
-        readiness_tab,
-        anomaly_tab,
-        cohort_tab,
-        tab1,
-        tab2,
-        tab3,
-        tab4,
-        tab5,
-        tab6,
-        tab7,
-    ) = [st.container() for _ in analysis_sections]
-    st.sidebar.markdown("#### Analysis sections")
-    st.sidebar.markdown(
-        "\n".join(
-            f"- [{label}](#{anchor})"
-            for _, label, anchor in analysis_sections
-        )
+    duplicate_count = int(dataset.duplicated().sum())
+    readiness_score = data_readiness_score(dataset)
+    kpis = (
+        ("Rows", f"{len(dataset):,}"),
+        ("Columns", f"{len(column_names):,}"),
+        ("Missingness", f"{missing_share:.1f}%"),
+        ("Duplicates", f"{duplicate_count:,}"),
+        ("Data readiness", f"{readiness_score}/100"),
     )
+    ribbon_items = "".join(
+        (
+            '<div class="dataset-health-kpi">'
+            f"<span>{label}</span><strong>{value}</strong></div>"
+        )
+        for label, value in kpis
+    )
+    st.markdown(
+        f'<div class="dataset-health-ribbon" role="status" '
+        f'aria-label="Dataset health summary">{ribbon_items}</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Data readiness is a quality heuristic based on missingness, exact "
+        "duplicates, and non-finite numeric values; it is not a model score."
+    )
+    inferred_currency_columns = st.session_state.get(
+        "currency_inferred_columns",
+        [],
+    )
+    inferred_year_columns = st.session_state.get("year_inferred_columns", [])
+    if inferred_currency_columns or inferred_year_columns:
+        inferred_descriptions = []
+        if inferred_year_columns:
+            inferred_descriptions.append(
+                "calendar-year fields: " + ", ".join(inferred_year_columns)
+            )
+        if inferred_currency_columns:
+            inferred_descriptions.append(
+                "currency-like numeric fields: " + ", ".join(inferred_currency_columns)
+            )
+        st.info(
+            "Schema inference identified "
+            + "; ".join(inferred_descriptions)
+            + ". Confirm these types in Data Preview & Schema."
+        )
+
+    overview_tab, features_tab, relationship_tab, coach_tab = st.tabs(
+        [
+            "Overview & Health",
+            "Distributions & Features",
+            "Relationships & Anomalies",
+            "AI Coach & Model Export",
+        ]
+    )
+    dataset_specific_tab = quality_tab = tab1 = overview_tab
+    tab2 = tab3 = tab4 = features_tab
+    statistical_tab = tab5 = anomaly_tab = tab6 = cohort_tab = relationship_tab
+    readiness_tab = tab7 = coach_tab
 
     with dataset_specific_tab:
         st.markdown('<div id="analysis-specific"></div>', unsafe_allow_html=True)
@@ -1356,15 +1629,33 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                 recommendation_report["recommendations"],
                 start=1,
             ):
+                destination_group = (
+                    "Overview & Health"
+                    if recommendation["section"] in {
+                        "analysis-specific",
+                        "analysis-quality",
+                        "analysis-preview",
+                    }
+                    else "Distributions & Features"
+                    if recommendation["section"] in {
+                        "analysis-numeric",
+                        "analysis-categorical",
+                        "analysis-missingness",
+                    }
+                    else "AI Coach & Model Export"
+                    if recommendation["section"] in {
+                        "analysis-readiness",
+                        "analysis-privacy",
+                    }
+                    else "Relationships & Anomalies"
+                )
                 with st.expander(
                     f"{recommendation['priority']} · {recommendation['title']}",
                     expanded=index <= 2,
                 ):
                     st.markdown(f"**Dataset signal:** {recommendation['evidence']}")
                     st.markdown(f"**Why this may help:** {recommendation['why']}")
-                    st.markdown(
-                        f"[Open the relevant analysis section](#{recommendation['section']})"
-                    )
+                    st.caption(f"Explore this in **{destination_group}**.")
             signals = recommendation_report["signals"]
             if signals.get("candidate_outcomes"):
                 st.caption(
@@ -1388,6 +1679,77 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
         st.markdown('<div id="analysis-quality"></div>', unsafe_allow_html=True)
         st.header("Data Quality & Validation")
         render_data_quality(dataset, column_names, quality)
+        whitespace_columns = [
+            str(column)
+            for position, column in enumerate(dataset.columns)
+            if dataset.iloc[:, position].map(
+                lambda value: isinstance(value, str) and value != value.strip()
+            ).any()
+        ]
+        if duplicate_count or whitespace_columns:
+            st.subheader("Hygiene quick fixes")
+            st.caption(
+                "Preview these reversible edits on a separate copy. Duplicate rows "
+                "may be valid events; confirm before using the exported script."
+            )
+            preview_column, export_column = st.columns(2)
+            with preview_column:
+                st.write(
+                    f"{duplicate_count:,} exact duplicate row(s) · "
+                    f"{len(whitespace_columns):,} field(s) with surrounding whitespace"
+                )
+                if st.button(
+                    "Preview Cleaned Dataset",
+                    key="preview_hygiene_quick_fixes",
+                ):
+                    try:
+                        cleaned_preview, preview_counts = apply_cleaning_actions(
+                            dataset,
+                            trim_columns=whitespace_columns,
+                            remove_duplicate_rows=duplicate_count > 0,
+                        )
+                        st.session_state["hygiene_preview"] = cleaned_preview
+                        st.session_state["hygiene_preview_counts"] = preview_counts
+                        st.session_state["hygiene_preview_signature"] = (
+                            st.session_state.get("dataset_signature"),
+                            tuple(whitespace_columns),
+                            duplicate_count > 0,
+                        )
+                    except ValueError as error:
+                        st.error(f"Could not preview the quick fixes: {error}")
+            with export_column:
+                st.caption("The exported script reads input.csv and writes cleaned_data.csv.")
+                st.download_button(
+                    "Export Cleaning Script (.py)",
+                    data=quick_cleaning_script(
+                        whitespace_columns,
+                        duplicate_count > 0,
+                    ),
+                    file_name="adip_quick_clean.py",
+                    mime="text/x-python",
+                    key="export_hygiene_quick_fixes",
+                )
+            expected_preview_signature = (
+                st.session_state.get("dataset_signature"),
+                tuple(whitespace_columns),
+                duplicate_count > 0,
+            )
+            if (
+                st.session_state.get("hygiene_preview_signature")
+                == expected_preview_signature
+            ):
+                preview = st.session_state["hygiene_preview"]
+                preview_counts = st.session_state["hygiene_preview_counts"]
+                st.markdown(
+                    f"**Preview:** {len(dataset):,} → {len(preview):,} rows · "
+                    f"{preview_counts['trimmed_values']:,} text value(s) trimmed · "
+                    f"{preview_counts['removed_duplicate_rows']:,} duplicate row(s) removed"
+                )
+                st.dataframe(
+                    preview.head(100),
+                    hide_index=True,
+                    use_container_width=True,
+                )
         quality_counts = quality.get("quality_finding_counts", {})
         total_findings = sum(quality_counts.values())
         if total_findings:
@@ -1801,6 +2163,8 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                         "P99": None,
                         "Zero (%)": None,
                         "IQR Outlier Count": None,
+                        "Skew status": "No finite values",
+                        "Distribution": [],
                         "Diagnostic": "No finite values",
                     })
                     continue
@@ -1817,14 +2181,26 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                 skewness = finite_values.skew()
                 zero_percentage = float((finite_values == 0).mean() * 100)
                 diagnostics = []
-                if abs(skewness) > 2:
+                if pd.notna(skewness) and abs(skewness) > 2:
                     diagnostics.append("highly skewed")
-                elif abs(skewness) > 1:
+                    skew_status = "🔴 High skew"
+                elif pd.notna(skewness) and abs(skewness) > 1:
                     diagnostics.append("moderately skewed")
+                    skew_status = "🟠 Moderate skew"
+                else:
+                    skew_status = "Normal"
                 if zero_percentage >= 50:
                     diagnostics.append("zero-inflated")
                 if finite_values.nunique() <= 1:
                     diagnostics.append("near-constant")
+                histogram_bins = min(
+                    12,
+                    max(2, int(np.sqrt(len(finite_values)))),
+                )
+                histogram_counts, _ = np.histogram(
+                    finite_values.to_numpy(dtype=float),
+                    bins=histogram_bins,
+                )
                 numeric_rows.append({
                     "Column Name": name,
                     "Mean": finite_values.mean(),
@@ -1839,14 +2215,58 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                     "P99": finite_values.quantile(0.99),
                     "Zero (%)": zero_percentage,
                     "IQR Outlier Count": outlier_count,
+                    "Skew status": skew_status,
+                    "Distribution": histogram_counts.tolist(),
                     "Diagnostic": ", ".join(diagnostics) if diagnostics else "—",
                 })
 
             if numeric_rows:
+                numeric_config = {
+                    column: st.column_config.NumberColumn(
+                        column,
+                        format="%.2f",
+                    )
+                    for column in (
+                        "Mean",
+                        "Median",
+                        "Min",
+                        "Max",
+                        "Standard Deviation",
+                        "Skewness",
+                        "P01",
+                        "P25",
+                        "P75",
+                        "P99",
+                    )
+                }
+                numeric_config["Zero (%)"] = st.column_config.NumberColumn(
+                    "Zero (%)",
+                    format="%.2f%%",
+                )
+                numeric_config["IQR Outlier Count"] = st.column_config.NumberColumn(
+                    "IQR Outlier Count",
+                    format="%d",
+                )
+                numeric_table = pd.DataFrame(numeric_rows)
+                line_chart_column = getattr(
+                    st.column_config,
+                    "LineChartColumn",
+                    None,
+                )
+                if line_chart_column is not None:
+                    numeric_config["Distribution"] = line_chart_column(
+                        "Distribution",
+                        y_min=0,
+                    )
+                else:
+                    numeric_table["Distribution"] = numeric_table[
+                        "Distribution"
+                    ].map(numeric_sparkline)
                 st.dataframe(
-                    pd.DataFrame(numeric_rows),
+                    numeric_table,
                     hide_index=True,
                     use_container_width=True,
+                    column_config=numeric_config,
                 )
             if numeric_frame.shape[1] > len(chartable_columns):
                 st.info("Complex-valued numeric columns are listed as numeric but are not charted.")
@@ -2588,19 +3008,14 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
         parsed_date_columns = {}
         for position, column_name in enumerate(column_names):
             series = dataset.iloc[:, position]
-            if pd.api.types.is_datetime64_any_dtype(series.dtype):
-                parsed_dates = pd.to_datetime(series, errors="coerce", utc=True)
-                date_candidates.append((column_name, position))
-                parsed_date_columns[column_name] = parsed_dates
-            elif is_categorical_dtype(series.dtype) and parse_datetime_sample(series):
+            if parse_datetime_sample(series, column_name):
                 try:
-                    parsed_dates = pd.to_datetime(
-                        series, errors="coerce", format="mixed", utc=True
-                    )
+                    parsed_dates = parse_analysis_dates(series, column_name)
                 except (TypeError, ValueError, OverflowError):
                     continue
-                date_candidates.append((column_name, position))
-                parsed_date_columns[column_name] = parsed_dates
+                if parsed_dates.notna().any():
+                    date_candidates.append((column_name, position))
+                    parsed_date_columns[column_name] = parsed_dates
 
         if not date_candidates:
             st.info("No native or reliably parseable date/time columns detected.")
@@ -3235,6 +3650,13 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
     with tab7:
         st.markdown('<div id="analysis-privacy"></div>', unsafe_allow_html=True)
         st.header("Context & Privacy")
+        business_context = st.text_area(
+            "Business context for ADIP",
+            key="analysis_business_context",
+            max_chars=2000,
+            placeholder="Describe the decision, outcome, or audience for this analysis.",
+            help="Do not include personal identifiers or confidential details.",
+        )
         st.subheader("Column descriptions and units")
         st.write(
             "Add domain context to improve later model guidance. These annotations "
@@ -3342,10 +3764,23 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
             "removes their profile details from model requests, but does not remove "
             "them from the uploaded dataset or the local analysis."
         )
+        render_profile_ai_brief(profile, business_context)
+        st.subheader("Conversational Diagnostics")
+        st.write(
+            "Ask ADIP to translate profile findings into plain language, explore "
+            "business implications, and identify useful follow-up checks. Open the "
+            "persistent Ask ADIP panel in the sidebar."
+        )
+    with st.sidebar.expander("Ask ADIP", expanded=False):
+        st.caption(
+            "Conversational diagnostics use the sanitized profile, not raw dataset rows."
+        )
+        render_analysis_chat(profile, business_context.strip())
 
 
 def render_analysis() -> None:
     render_analysis_theme()
+    render_adip_theme()
     st.header("1. Analysis")
     st.write(
         "Upload a CSV and generate its profile. Review the profile and analysis "
@@ -3390,6 +3825,9 @@ def render_analysis() -> None:
                 "post_analysis_report",
                 "post_analysis_report_signature",
                 "post_analysis_report_error",
+                "profile_ai_brief",
+                "profile_ai_brief_signature",
+                "profile_ai_brief_error",
                 "descriptive_analysis_summary",
                 "descriptive_analysis_signature",
                 "descriptive_analysis_report",
@@ -3415,6 +3853,11 @@ def render_analysis() -> None:
                 "cohort_result",
                 "cohort_signature",
                 "column_dictionary",
+                "currency_inferred_columns",
+                "year_inferred_columns",
+                "hygiene_preview",
+                "hygiene_preview_counts",
+                "hygiene_preview_signature",
             ):
                 st.session_state.pop(key, None)
 
@@ -3429,8 +3872,13 @@ def render_analysis() -> None:
         ) as error:
             st.error(f"Could not read this CSV: {error}")
             return
+        dataset, inferred_currency_columns = coerce_currency_columns(dataset)
+        dataset, inferred_year_columns = coerce_year_columns(dataset)
         st.session_state["uploaded_dataset"] = dataset
+        st.session_state["uploaded_filename"] = uploaded_file.name
         st.session_state["dataset_encoding"] = detected_encoding
+        st.session_state["currency_inferred_columns"] = inferred_currency_columns
+        st.session_state["year_inferred_columns"] = inferred_year_columns
     else:
         dataset = st.session_state["uploaded_dataset"]
 
@@ -3479,6 +3927,9 @@ def render_analysis() -> None:
             st.session_state.pop("post_analysis_report", None)
             st.session_state.pop("post_analysis_report_signature", None)
             st.session_state.pop("post_analysis_report_error", None)
+            st.session_state.pop("profile_ai_brief", None)
+            st.session_state.pop("profile_ai_brief_signature", None)
+            st.session_state.pop("profile_ai_brief_error", None)
             st.session_state.pop("descriptive_analysis_summary", None)
             st.session_state.pop("descriptive_analysis_signature", None)
             st.session_state.pop("descriptive_analysis_report", None)
@@ -3651,7 +4102,376 @@ def render_descriptive() -> None:
     )
 
 
-def render_cleaning() -> None:
+def profile_cleaning_dataset(dataset: pd.DataFrame) -> dict:
+    rows = json.loads(dataset.to_json(orient="values", date_format="iso"))
+    result = post_json(
+        "/profile",
+        {
+            "columns": [str(column) for column in dataset.columns],
+            "rows": rows,
+        },
+    )
+    return result["profile"]
+
+
+def render_cleaning_stages(dataset: pd.DataFrame) -> pd.DataFrame:
+    """Render the snapshot and first reviewable cleaning stage."""
+    signature = st.session_state.get("dataset_signature", "current-dataset")
+    if st.session_state.get("cleaning_workflow_signature") != signature:
+        original = dataset.copy(deep=True)
+        working_copy = dataset.copy(deep=True)
+        st.session_state["cleaning_workflow_signature"] = signature
+        st.session_state["cleaning_baseline"] = build_baseline_report(original)
+        st.session_state["cleaning_versions"] = [
+            {"number": 0, "stage": "Original", "data": original},
+            {"number": 1, "stage": "Stage 0 working copy", "data": working_copy},
+        ]
+        st.session_state["cleaning_log"] = []
+        st.session_state.pop("cleaning_current_profile", None)
+        st.session_state.pop("cleaning_profile_error", None)
+        st.session_state.pop("cleaning_stage1_skipped", None)
+        st.session_state.pop("cleaning_stage1_preview", None)
+        st.session_state.pop("cleaning_stage1_preview_counts", None)
+        st.session_state.pop("cleaning_stage1_preview_signature", None)
+
+    versions = st.session_state["cleaning_versions"]
+    current_version = versions[-1]
+    current = current_version["data"]
+    baseline = st.session_state["cleaning_baseline"]
+
+    st.subheader("Staged cleaning")
+    stage_columns = st.columns(8)
+    st.caption(
+        "Stages 0–1 are available in this workflow. Later stages remain in the "
+        "existing cleaning controls below and are not yet part of this version log."
+    )
+
+    st.markdown("**Stage 0 · Snapshot and baseline**")
+    baseline_columns = st.columns(5)
+    baseline_columns[0].metric("Rows", f"{baseline['row_count']:,}")
+    baseline_columns[1].metric("Columns", f"{baseline['column_count']:,}")
+    baseline_columns[2].metric("Missing cells", f"{baseline['missing_cells']:,}")
+    baseline_columns[3].metric(
+        "Missingness", f"{baseline['missing_percentage']:.1f}%"
+    )
+    baseline_columns[4].metric("Exact duplicates", f"{baseline['duplicate_rows']:,}")
+    st.caption(
+        "Version 0 is an untouched in-memory snapshot; Version 1 is its separate "
+        "working copy. Your uploaded file is never overwritten."
+    )
+
+    st.markdown("**Stage 1 · Structural and format cleanup**")
+    issues = detect_stage1_issues(current)
+    action_details = [
+        (
+            "standardize_column_names",
+            "Standardize column names",
+            issues["standardize_column_names"],
+            "Names are converted to lowercase_with_underscores; collisions get a "
+            "stable numeric suffix.",
+            "Keep the original names if they carry meaning that this style would lose.",
+        ),
+        (
+            "trim_whitespace",
+            "Trim surrounding whitespace in text cells",
+            issues["trim_whitespace"],
+            "Only leading and trailing spaces on string values are removed.",
+            "Keep spaces when they are meaningful within the source field.",
+        ),
+        (
+            "remove_empty_rows",
+            "Remove fully empty rows",
+            issues["remove_empty_rows"],
+            "Rows containing no values are removed.",
+            "Keep them if blank rows are meaningful separators in your source.",
+        ),
+        (
+            "remove_empty_columns",
+            "Remove fully empty columns",
+            issues["remove_empty_columns"],
+            "Columns containing no values are removed.",
+            "Keep them if they are placeholders for data you plan to add.",
+        ),
+        (
+            "remove_repeated_headers",
+            "Remove repeated header rows",
+            len(issues["remove_repeated_headers"]),
+            "Rows whose values match the current column labels are removed.",
+            "Inspect candidate rows if a record could legitimately contain these values.",
+        ),
+        (
+            "remove_total_rows",
+            "Remove obvious total rows",
+            len(issues["remove_total_rows"]),
+            "Rows beginning with Total, Subtotal, or Grand Total are removed.",
+            "Keep them if totals are valid records rather than spreadsheet summaries.",
+        ),
+    ]
+    stage1_skipped = st.session_state.get("cleaning_stage1_skipped", False)
+    for index, column in enumerate(stage_columns):
+        if index == 0:
+            column.success("0 · Snapshot")
+        elif index == 1 and (stage1_skipped or not any(
+            count for _, _, count, _, _ in action_details
+        )):
+            column.success("1 · Complete")
+        elif index == 1:
+            column.info("1 · Structure")
+        else:
+            column.caption(f"{index} · Later")
+    if not any(count for _, _, count, _, _ in action_details):
+        st.success("No Stage 1 issues were detected; this stage can be skipped.")
+    elif stage1_skipped:
+        st.info("Stage 1 was skipped. No changes were made to this version.")
+    if issues["standardize_column_names"]:
+        st.dataframe(
+            pd.DataFrame(
+                {
+                    "Current name": [str(name) for name in current.columns],
+                    "Suggested name": issues["standardized_names"],
+                }
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+    with st.form(f"cleaning_stage1_approval_{current_version['number']}"):
+        for action, title, count, reason, alternative in action_details:
+            st.checkbox(
+                f"{title} ({count:,} candidate(s))",
+                key=f"cleaning_stage1_{current_version['number']}_{action}",
+                disabled=count == 0 or stage1_skipped,
+            )
+            st.caption(f"Why: {reason} Alternative: {alternative}")
+        st.info(
+            "Encoding damage cannot be reliably identified from the already parsed "
+            "table, so this version does not propose an automatic encoding repair."
+        )
+        preview_stage1 = st.form_submit_button(
+            "Preview selected Stage 1 fixes",
+            type="primary",
+            disabled=stage1_skipped
+            or not any(count for _, _, count, _, _ in action_details),
+        )
+        skip_stage1 = st.form_submit_button(
+            "Skip Stage 1",
+            disabled=stage1_skipped,
+        )
+        apply_stage1 = st.form_submit_button(
+            "Approve and apply preview",
+            disabled=stage1_skipped
+            or not st.session_state.get("cleaning_stage1_preview_signature"),
+        )
+
+    if skip_stage1:
+        st.session_state["cleaning_stage1_skipped"] = True
+        for _, title, count, _, _ in action_details:
+            if count:
+                st.session_state["cleaning_log"].append({
+                    "Version": current_version["number"],
+                    "Stage": "Stage 1",
+                    "Issue / action": title,
+                    "Decision": "Skipped by user",
+                    "Rows / cells affected": 0,
+                })
+        st.rerun()
+
+    approved_actions = {
+        action
+        for action, _, count, _, _ in action_details
+        if count
+        and st.session_state.get(
+            f"cleaning_stage1_{current_version['number']}_{action}",
+            False,
+        )
+    }
+    preview_signature = (
+        current_version["number"],
+        tuple(sorted(approved_actions)),
+    )
+    if preview_stage1:
+        if not approved_actions:
+            st.warning("Select at least one fix to preview.")
+        else:
+            try:
+                preview, preview_counts = apply_stage1_actions(
+                    current, approved_actions
+                )
+                st.session_state["cleaning_stage1_preview"] = preview
+                st.session_state["cleaning_stage1_preview_counts"] = preview_counts
+                st.session_state["cleaning_stage1_preview_signature"] = (
+                    current_version["number"],
+                    tuple(sorted(approved_actions)),
+                )
+            except (TypeError, ValueError) as error:
+                st.error(f"Could not preview the selected Stage 1 fixes: {error}")
+
+    if apply_stage1:
+        if (
+            st.session_state.get("cleaning_stage1_preview_signature")
+            != preview_signature
+        ):
+            st.warning("The selected fixes changed. Preview them again before applying.")
+        else:
+            preview = st.session_state["cleaning_stage1_preview"]
+            preview_counts = st.session_state["cleaning_stage1_preview_counts"]
+            applied = [
+                (action, title, preview_counts[action])
+                for action, title, _, _, _ in action_details
+                if action in approved_actions and preview_counts[action] > 0
+            ]
+            if not applied:
+                st.info("The approved fixes do not change any values.")
+            else:
+                version_number = current_version["number"] + 1
+                versions.append({
+                    "number": version_number,
+                    "stage": "Stage 1",
+                    "data": preview,
+                })
+                for action, title, affected in applied:
+                    st.session_state["cleaning_log"].append({
+                        "Version": version_number,
+                        "Stage": "Stage 1",
+                        "Issue / action": title,
+                        "Decision": "Approved and applied",
+                        "Rows / cells affected": affected,
+                    })
+                st.session_state["cleaning_versions"] = versions
+                try:
+                    st.session_state["cleaning_current_profile"] = (
+                        profile_cleaning_dataset(preview)
+                    )
+                    st.session_state.pop("cleaning_profile_error", None)
+                except requests.RequestException as error:
+                    st.session_state["cleaning_profile_error"] = (
+                        f"Stage 1 was saved as Version {version_number}, but its "
+                        f"profile could not be refreshed: {error}"
+                    )
+                except (KeyError, TypeError, ValueError) as error:
+                    st.session_state["cleaning_profile_error"] = (
+                        f"Stage 1 was saved as Version {version_number}, but the "
+                        f"refreshed profile was invalid: {error}"
+                    )
+                st.rerun()
+
+    if (
+        not stage1_skipped
+        and st.session_state.get("cleaning_stage1_preview_signature")
+        == preview_signature
+    ):
+        preview = st.session_state["cleaning_stage1_preview"]
+        preview_counts = st.session_state["cleaning_stage1_preview_counts"]
+        st.markdown("**Review the proposed changes before applying them**")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Approved suggestion": title,
+                        "Cells / rows affected": preview_counts[action],
+                    }
+                    for action, title, _, _, _ in action_details
+                    if action in approved_actions
+                ]
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+        before_column, after_column = st.columns(2)
+        with before_column:
+            st.caption("Before")
+            st.dataframe(current.head(20), hide_index=True, use_container_width=True)
+        with after_column:
+            st.caption("After")
+            st.dataframe(preview.head(20), hide_index=True, use_container_width=True)
+    profile_error = st.session_state.get("cleaning_profile_error")
+    if profile_error:
+        st.warning(profile_error)
+    elif st.session_state.get("cleaning_current_profile"):
+        st.caption("The current working copy has been re-profiled after Stage 1.")
+
+    st.markdown("**Versions and approved changes**")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Version": version["number"],
+                    "Stage": version["stage"],
+                    "Rows": len(version["data"]),
+                    "Columns": len(version["data"].columns),
+                }
+                for version in versions
+            ]
+        ),
+        hide_index=True,
+        use_container_width=True,
+    )
+    version_numbers = [version["number"] for version in versions[:-1]]
+    restore_number = st.selectbox(
+        "Restore a prior version as a new working copy",
+        version_numbers,
+        format_func=lambda number: (
+            f"Version {number}: "
+            + next(
+                version["stage"]
+                for version in versions
+                if version["number"] == number
+            )
+        ),
+        key=f"cleaning_restore_version_{current_version['number']}",
+    )
+    if st.button(
+        "Restore selected version",
+        key=f"restore_cleaning_version_{current_version['number']}",
+    ):
+        restored = next(
+            version["data"]
+            for version in versions
+            if version["number"] == restore_number
+        ).copy(deep=True)
+        version_number = current_version["number"] + 1
+        versions.append({
+            "number": version_number,
+            "stage": f"Rollback to Version {restore_number}",
+            "data": restored,
+        })
+        st.session_state["cleaning_versions"] = versions
+        st.session_state.pop("cleaning_stage1_skipped", None)
+        st.session_state.pop("cleaning_stage1_preview", None)
+        st.session_state.pop("cleaning_stage1_preview_counts", None)
+        st.session_state.pop("cleaning_stage1_preview_signature", None)
+        st.session_state["cleaning_log"].append({
+            "Version": version_number,
+            "Stage": "Rollback",
+            "Issue / action": f"Restore Version {restore_number}",
+            "Decision": "Approved and applied",
+            "Rows / cells affected": f"Restored Version {restore_number}",
+        })
+        try:
+            st.session_state["cleaning_current_profile"] = (
+                profile_cleaning_dataset(restored)
+            )
+            st.session_state.pop("cleaning_profile_error", None)
+        except requests.RequestException as error:
+            st.session_state["cleaning_profile_error"] = (
+                f"Version {version_number} was restored, but its profile could "
+                f"not be refreshed: {error}"
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            st.session_state["cleaning_profile_error"] = (
+                f"Version {version_number} was restored, but the refreshed profile "
+                f"was invalid: {error}"
+            )
+        st.rerun()
+    if st.session_state["cleaning_log"]:
+        st.dataframe(
+            pd.DataFrame(st.session_state["cleaning_log"]),
+            hide_index=True,
+            use_container_width=True,
+        )
+    return current
+
+
+def _render_legacy_cleaning() -> None:
     st.header("3. Cleaning")
     st.write(
         "Use findings from Analysis and Post-Analysis Diagnostics to choose "
@@ -3663,6 +4483,9 @@ def render_cleaning() -> None:
     if profile is None or dataset is None:
         st.info("Upload a dataset and generate its profile on the Analysis page first.")
         return
+
+    dataset = render_cleaning_stages(dataset)
+    profile = st.session_state.get("cleaning_current_profile", profile)
 
     quality = profile.get("data_quality", {})
     findings = quality.get("quality_findings", [])
@@ -3891,6 +4714,1148 @@ def render_cleaning() -> None:
             code = result.get("cleaning_code")
             if code:
                 st.code(code, language="python")
+
+
+def _cleaning_reproducible_script(actions: list[dict]) -> str:
+    actions_json = json.dumps(actions, ensure_ascii=False, indent=2)
+    return f'''import json
+from pathlib import Path
+import pandas as pd
+from cleaning import apply_reviewed_action
+
+source = Path("source_data.csv")
+dataset = pd.read_csv(source)
+approved_actions = {actions_json}
+
+for item in approved_actions:
+    dataset, impact = apply_reviewed_action(
+        dataset, item["action"], item["parameters"]
+    )
+    print(item["stage"], item["title"], impact)
+
+dataset.to_csv("cleaned_data.csv", index=False, encoding="utf-8-sig")
+'''
+
+
+def _modeling_preparation_code(
+    target: str,
+    task: str,
+    scale: str,
+    test_share: float,
+) -> str:
+    unsupervised = task == "Unsupervised"
+    estimator = (
+        "KMeans(n_clusters=3, random_state=42, n_init='auto')"
+        if unsupervised
+        else "RandomForestClassifier(class_weight='balanced', random_state=42)"
+        if task == "Classification"
+        else "RandomForestRegressor(random_state=42)"
+    )
+    scaling_step = (
+        'numeric_steps.append(("scale", StandardScaler()))'
+        if scale == "Standardize numeric features"
+        else 'numeric_steps.append(("scale", MinMaxScaler()))'
+        if scale == "Scale numeric features to 0–1"
+        else ""
+    )
+    scaling_code = f"if {scale != 'Do not scale'}:\n    {scaling_step}" if scaling_step else ""
+    split_code = (
+        f'''X = data
+X_train, X_test = train_test_split(
+    X, test_size={test_share:.3f}, random_state=42,
+)
+X_train, X_validation = train_test_split(
+    X_train, test_size=0.1875, random_state=42,
+)'''
+        if unsupervised
+        else f'''target = {target!r}
+X = data.drop(columns=[target])
+y = data[target]
+
+# Split first so imputers, encoders, and scalers learn from training rows only.
+stratify = (
+    y if {task == "Classification"} and y.value_counts().min() >= 3 else None
+)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size={test_share:.3f}, random_state=42, stratify=stratify,
+)
+X_train, X_validation, y_train, y_validation = train_test_split(
+    X_train, y_train, test_size=0.1875, random_state=42,
+    stratify=y_train if stratify is not None else None,
+)'''
+    )
+    fit_code = (
+        "model.fit(X_train)"
+        if unsupervised
+        else "model.fit(X_train, y_train)"
+    )
+    return f'''# Fit preprocessing only after splitting raw features.
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.cluster import KMeans
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder, StandardScaler
+
+data = pd.read_csv("cleaned_data.csv")
+{split_code}
+numeric_columns = X_train.select_dtypes(include="number").columns
+categorical_columns = X_train.select_dtypes(exclude="number").columns
+
+numeric_steps = [("impute", SimpleImputer(strategy="median"))]
+{scaling_code}
+numeric_pipeline = Pipeline(numeric_steps)
+categorical_pipeline = Pipeline([
+    ("impute", SimpleImputer(strategy="most_frequent")),
+    ("encode", OneHotEncoder(handle_unknown="ignore")),
+])
+preprocess = ColumnTransformer([
+    ("numeric", numeric_pipeline, numeric_columns),
+    ("categorical", categorical_pipeline, categorical_columns),
+])
+model = Pipeline([
+    ("preprocess", preprocess),
+    ("estimator", {estimator}),
+])
+{fit_code}
+print("Holdout rows:", len(X_test))
+'''
+
+
+def _cleaning_action_parameters(
+    stage: int,
+    issue: dict,
+) -> tuple[str | None, dict]:
+    """Render the user choices for a selected issue and return their parameters."""
+    action = issue["action"]
+    params = {}
+    if action in {
+        "convert_numeric", "convert_date", "convert_boolean",
+        "convert_units", "normalize_categories", "map_category", "drop_key_duplicates",
+        "treat_missing", "review_outliers", "replace_out_of_bounds_with_missing",
+    }:
+        params["column"] = issue.get("column", "")
+    if action in {"convert_numeric", "convert_date", "convert_boolean"}:
+        if action == "convert_date" and issue.get("ambiguous"):
+            params["dayfirst"] = st.radio(
+                "Date order",
+                [False, True],
+                format_func=lambda value: (
+                    "Month first (MM/DD/YYYY)" if not value
+                    else "Day first (DD/MM/YYYY)"
+                ),
+                horizontal=True,
+                key=f"cleaning_dayfirst_{issue['id']}",
+            )
+        if issue.get("failed_count", 0):
+            st.caption(
+                f"{issue['failed_count']:,} value(s) failed the initial parse. "
+                "They will be shown in the preview and preserved unless you choose "
+                "to convert them to missing."
+            )
+        invalid_policy = st.selectbox(
+            "Values that do not convert",
+            ["Preserve original value", "Set to missing"],
+            key=f"cleaning_invalid_policy_{issue['id']}",
+        )
+        params["invalid_policy"] = (
+            "missing" if invalid_policy == "Set to missing" else "preserve"
+        )
+    elif action == "normalize_categories":
+        mode = st.selectbox(
+            "Standardize labels",
+            ["Trim spaces only", "Lowercase", "Title case"],
+            key=f"cleaning_category_mode_{issue['id']}",
+        )
+        params["mode"] = {
+            "Trim spaces only": "trim",
+            "Lowercase": "lower",
+            "Title case": "title",
+        }[mode]
+    elif action == "convert_units":
+        units = issue["units"]
+        target_unit = st.selectbox(
+            "Convert all values to",
+            units,
+            key=f"cleaning_target_unit_{issue['id']}",
+        )
+        factors = {target_unit: 1.0}
+        for unit in units:
+            if unit == target_unit:
+                continue
+            factor = st.text_input(
+                f"One {unit} equals how many {target_unit}?",
+                key=f"cleaning_unit_factor_{issue['id']}_{unit}",
+            )
+            try:
+                factors[unit] = float(factor)
+            except ValueError:
+                factors[unit] = 0.0
+        params["target_unit"] = target_unit
+        params["factors"] = factors
+        invalid_policy = st.selectbox(
+            "Unrecognized unit values",
+            ["Preserve original value", "Set to missing"],
+            key=f"cleaning_unit_invalid_{issue['id']}",
+        )
+        params["invalid_policy"] = (
+            "missing" if invalid_policy == "Set to missing" else "preserve"
+        )
+    elif action == "map_category":
+        params["source"] = issue["source"]
+        params["target"] = st.text_input(
+            f"Replace {issue['source']!r} with",
+            value=issue["target"],
+            key=f"cleaning_category_target_{issue['id']}",
+        )
+    elif action == "drop_key_duplicates":
+        params["keep"] = st.radio(
+            "Keep which record?",
+            ["first", "last"],
+            horizontal=True,
+            key=f"cleaning_duplicate_keep_{issue['id']}",
+        )
+    elif action == "treat_missing":
+        strategy = st.selectbox(
+            "Treatment strategy",
+            [
+                "Leave missing",
+                "Median",
+                "Mean",
+                "Most frequent",
+                "Use Unknown",
+                "Forward fill",
+                "Interpolate",
+                "Drop rows",
+                "Drop column",
+                "Use a value I enter",
+            ],
+            key=f"cleaning_missing_strategy_{issue['id']}",
+        )
+        params["strategy"] = strategy
+        if strategy == "Use a value I enter":
+            params["value"] = st.text_input(
+                f"Fill value for {issue['column']}",
+                key=f"cleaning_missing_value_{issue['id']}",
+            )
+        if strategy in {
+            "Median", "Mean", "Most frequent", "Use Unknown",
+            "Forward fill", "Interpolate", "Use a value I enter",
+        }:
+            params["add_missing_flag"] = st.checkbox(
+                "Add a flag column to mark originally missing rows",
+                key=f"cleaning_missing_flag_{issue['id']}",
+            )
+    elif action == "drop_mostly_missing_rows":
+        params["threshold"] = st.slider(
+            "Drop rows at or above this missing share",
+            min_value=0.5,
+            max_value=1.0,
+            value=0.6,
+            step=0.05,
+            key="cleaning_missing_row_threshold",
+        )
+    elif action == "review_outliers":
+        params["strategy"] = st.selectbox(
+            "Treatment for unusual values",
+            ["Flag only", "Cap to IQR limits", "Remove rows"],
+            key=f"cleaning_outlier_strategy_{issue['id']}",
+        )
+        params["iqr_multiplier"] = st.number_input(
+            "IQR multiplier",
+            min_value=0.5,
+            max_value=5.0,
+            value=1.5,
+            step=0.25,
+            key=f"cleaning_iqr_{issue['id']}",
+        )
+    elif action == "replace_out_of_bounds_with_missing":
+        lower = st.number_input(
+            "Minimum allowed value",
+            value=float(issue.get("lower", 0)),
+            key=f"cleaning_bound_lower_{issue['id']}",
+        )
+        use_upper = st.checkbox(
+            "Set an upper limit",
+            value=issue.get("upper") is not None,
+            key=f"cleaning_bound_use_upper_{issue['id']}",
+        )
+        params["lower"] = lower
+        if use_upper:
+            params["upper"] = st.number_input(
+                "Maximum allowed value",
+                value=float(issue.get("upper", 100)),
+                key=f"cleaning_bound_upper_{issue['id']}",
+            )
+    return action, params
+
+
+def render_cleaning() -> None:
+    render_adip_theme()
+    dataset = st.session_state.get("uploaded_dataset")
+    if not isinstance(dataset, pd.DataFrame) or not isinstance(
+        st.session_state.get("profile"), dict
+    ):
+        st.header("ADIP / Clean")
+        st.info("Upload a dataset and generate its profile on the Analysis page first.")
+        return
+
+    signature = st.session_state.get("dataset_signature", "current-dataset")
+    if st.session_state.get("cleaning_workflow_signature") != signature:
+        original = dataset.copy(deep=True)
+        st.session_state["cleaning_workflow_signature"] = signature
+        st.session_state["cleaning_versions"] = [
+            {"number": 0, "stage": "Original", "data": original.copy(deep=True)},
+            {"number": 1, "stage": "Working copy", "data": original.copy(deep=True)},
+        ]
+        st.session_state["cleaning_log"] = []
+        st.session_state["cleaning_stage_done"] = {0: True}
+        st.session_state["cleaning_stage_skipped_issues"] = []
+        st.session_state["cleaning_approved_actions"] = []
+        st.session_state["cleaning_stage"] = 1
+        st.session_state["cleaning_quality_baseline"] = quality_metrics(original)
+        st.session_state.pop("cleaning_modeling_script", None)
+        st.session_state.pop("cleaning_pending_preview", None)
+
+    stage_titles = [
+        "Snapshot",
+        "Structure and format",
+        "Data types",
+        "Consistency",
+        "Duplicates",
+        "Missing values",
+        "Outliers",
+        "Modeling prep",
+        "Compare",
+    ]
+    stage_risks = [
+        "none", "very low", "low", "low to medium", "medium",
+        "medium to high", "high", "medium", "summary",
+    ]
+    versions = st.session_state["cleaning_versions"]
+    current_version = versions[-1]
+    current = current_version["data"]
+    baseline = versions[0]["data"]
+    active_stage = int(st.session_state.get("cleaning_stage", 1))
+    done = st.session_state["cleaning_stage_done"]
+    skipped_issues = set(st.session_state["cleaning_stage_skipped_issues"])
+
+    st.markdown(
+        """
+        <style>
+        [data-testid="stAppViewContainer"] { background: #0b1425; color: #e7eefb; }
+        [data-testid="stHeader"] { background: rgba(11,20,37,.96); }
+        [data-testid="stSidebar"] { background: #111f34; border-right: 1px solid #263d5a; }
+        [data-testid="stAppViewContainer"] .main .block-container {
+            max-width: 1680px; padding-top: 1.15rem;
+        }
+        [data-testid="stMetric"] {
+            background: #152840; border: 1px solid #294563; border-radius: 9px;
+            padding: .8rem 1rem;
+        }
+        [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * { color: #91a8c4 !important; }
+        [data-testid="stMetricValue"], [data-testid="stMetricValue"] * { color: #35d4c0 !important; }
+        [data-testid="stDataFrame"] { border: 1px solid #294563; border-radius: 8px; }
+        div.stButton > button[kind="primary"] { background: #24cdb8; color: #071727; border: 0; }
+        div.stButton > button { border-color: #294563; }
+        .clean-card { background:#12243a; border:1px solid #294563; border-radius:9px;
+            padding:12px 15px; margin:5px 0; color:#dce7f5; }
+        .clean-muted { color:#91a8c4; }
+        .clean-track { display:grid; grid-template-columns:repeat(9,1fr); gap:5px; margin:12px 0 20px; }
+        .clean-track span { height:5px; border-radius:6px; background:#243b58; }
+        .clean-track .done { background:#24cdb8; }
+        .clean-track .active { background:#ffbd42; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.sidebar.markdown("## ADIP / :green[Clean]")
+    st.sidebar.caption(
+        f"{st.session_state.get('uploaded_filename', 'dataset.csv')} · "
+        f"{len(current):,} rows"
+    )
+    score = quality_metrics(current)["quality_score"]
+    st.sidebar.metric("Data quality score", f"{score}")
+    st.sidebar.progress(score / 100)
+    st.sidebar.markdown("---")
+    for index, title in enumerate(stage_titles):
+        state = "✓" if done.get(index) else str(index)
+        risk = stage_risks[index]
+        label = f"{state}  {title}\n\nRisk: {risk}"
+        if st.sidebar.button(
+            label,
+            key=f"cleaning_navigate_{index}",
+            type="primary" if active_stage == index else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["cleaning_stage"] = index
+            st.rerun()
+    st.sidebar.caption("Original file is read-only. Every applied fix is versioned.")
+
+    stage_open_issues = (
+        detect_stage_issues(current, active_stage)
+        if 1 <= active_stage <= 6 else []
+    )
+    if active_stage == 4:
+        key_col = st.session_state.get(
+            "cleaning_key_duplicate_column", "(none)"
+        )
+        if key_col != "(none)":
+            duplicate_count = int(current.duplicated(subset=[key_col]).sum())
+            if duplicate_count:
+                stage_open_issues.append({
+                    "id": f"key-duplicates:{key_col}",
+                    "action": "drop_key_duplicates",
+                    "column": key_col,
+                    "title": f"Repeated key values in {key_col}",
+                    "count": duplicate_count,
+                    "severity": "medium",
+                })
+    if active_stage == 6:
+        for column in current.columns:
+            name = str(column).casefold()
+            if not any(term in name for term in ("age", "percent", "percentage")):
+                continue
+            values = pd.to_numeric(current[column], errors="coerce")
+            impossible = values.notna() & (values < 0)
+            if "percent" in name or "percentage" in name:
+                impossible |= values > 100
+            if impossible.any():
+                upper = 100 if ("percent" in name or "percentage" in name) else None
+                stage_open_issues.insert(0, {
+                    "id": f"bounds:{column}",
+                    "action": "replace_out_of_bounds_with_missing",
+                    "column": str(column),
+                    "lower": 0,
+                    "upper": upper,
+                    "title": f"Impossible values in {column}",
+                    "count": int(impossible.sum()),
+                    "severity": "high",
+                })
+    open_issues = [
+        issue for issue in stage_open_issues
+        if f"{active_stage}:{issue['id']}" not in skipped_issues
+    ]
+
+    stage_title = stage_titles[active_stage]
+    title = (
+        f"Stage {active_stage}: {stage_title}"
+        if active_stage else "Stage 0: Snapshot and baseline"
+    )
+    subtitle = [
+        "Preserve the original and record a measurable starting point.",
+        "Mechanical fixes that never change what a value means.",
+        "Make sure numbers are numbers and dates are dates.",
+        "Same thing, same spelling. You confirm every merge.",
+        "Remove repeated records. Key duplicates need your choice.",
+        "Fill or remove gaps with a reason, and mark what was filled.",
+        "Unusual does not mean wrong. Review before changing values.",
+        "Prepare safe-to-train code; preprocessing is fitted on training data only.",
+        "Compare the baseline and final data and download the complete package.",
+    ][active_stage]
+    top_left, top_right = st.columns([3, 2])
+    with top_left:
+        st.markdown(f"## {title}")
+        st.caption(subtitle)
+    with top_right:
+        badges = st.columns(3)
+        badges[0].metric("Risk", stage_risks[active_stage])
+        issue_count = len(open_issues)
+        if active_stage == 8:
+            issue_count = sum(
+                1
+                for stage_number in range(1, 7)
+                for issue_item in detect_stage_issues(current, stage_number)
+                if f"{stage_number}:{issue_item['id']}" not in skipped_issues
+            )
+        badges[1].metric("Issues", f"{issue_count} open")
+        badges[2].metric("Version", f"v{current_version['number']}")
+    track = "".join(
+        f'<span class="{"done" if done.get(i) else "active" if i == active_stage else ""}"></span>'
+        for i in range(len(stage_titles))
+    )
+    st.markdown(f'<div class="clean-track">{track}</div>', unsafe_allow_html=True)
+    if active_stage == 4:
+        st.selectbox(
+            "Optional key column for key-duplicate review",
+            ["(none)"] + [str(column) for column in current.columns],
+            key="cleaning_key_duplicate_column",
+        )
+
+    if active_stage == 0:
+        report = st.session_state["cleaning_quality_baseline"]
+        st.markdown("### Stage 0 · Snapshot and baseline")
+        metric_cols = st.columns(5)
+        metric_cols[0].metric("Rows", f"{report['rows']:,}")
+        metric_cols[1].metric("Columns", f"{report['columns']:,}")
+        metric_cols[2].metric("Missing cells", f"{report['missing_cells']:,}")
+        metric_cols[3].metric("Missing values", f"{report['missing_percentage']:.1f}%")
+        metric_cols[4].metric("Duplicates", f"{report['duplicate_rows']:,}")
+        st.caption("Version 0 is an untouched snapshot. Version 1 is the working copy.")
+        st.dataframe(baseline.head(100), hide_index=True, use_container_width=True)
+        if st.button("Begin Stage 1", type="primary", key="cleaning_begin_stage1"):
+            st.session_state["cleaning_stage_done"][0] = True
+            st.session_state["cleaning_stage"] = 1
+            st.rerun()
+        return
+
+    if active_stage == 8:
+        comparison = build_comparison_report(baseline, current)
+        before, after = comparison["before"], comparison["after"]
+        summary_cols = st.columns(5)
+        summary_cols[0].metric(
+            "Quality score", f"{before['quality_score']} → {after['quality_score']}"
+        )
+        summary_cols[1].metric(
+            "Rows", f"{before['rows']:,} → {after['rows']:,}",
+            delta=f"-{comparison['rows_removed']:,} removed",
+        )
+        summary_cols[2].metric(
+            "Missingness",
+            f"{before['missing_percentage']:.1f}% → {after['missing_percentage']:.1f}%",
+        )
+        summary_cols[3].metric(
+            "Duplicates", f"{before['duplicate_rows']:,} → {after['duplicate_rows']:,}"
+        )
+        summary_cols[4].metric("Open issues", f"{issue_count:,}")
+        lost_share = (
+            comparison["rows_removed"] / before["rows"]
+            if before["rows"] else 0
+        )
+        if lost_share > 0.2:
+            st.warning(
+                f"{lost_share:.1%} of the original rows were removed. "
+                "Review whether the remaining sample is still representative."
+            )
+        side_effect_warnings = []
+        for column, measures in comparison["statistics"].items():
+            for measure in ("mean", "std"):
+                old = measures[measure]["before"]
+                new = measures[measure]["after"]
+                if old not in (None, 0) and new is not None:
+                    change = abs(new - old) / abs(old)
+                    if change > 0.2:
+                        side_effect_warnings.append(
+                            f"{column}: {measure} changed by {change:.1%}."
+                        )
+        for column in baseline.columns:
+            if column not in current.columns:
+                continue
+            if pd.api.types.is_numeric_dtype(current[column].dtype):
+                continue
+            before_count = int(baseline[column].nunique(dropna=True))
+            after_count = int(current[column].nunique(dropna=True))
+            if before_count > 1 and after_count <= 1:
+                side_effect_warnings.append(
+                    f"{column}: category count collapsed from {before_count} "
+                    f"to {after_count}."
+                )
+        target_column = st.session_state.get("cleaning_target_column")
+        if target_column and target_column in baseline.columns and target_column in current.columns:
+            before_mix = baseline[target_column].value_counts(
+                normalize=True, dropna=True
+            )
+            after_mix = current[target_column].value_counts(
+                normalize=True, dropna=True
+            )
+            for label in before_mix.index.union(after_mix.index):
+                old_share = float(before_mix.get(label, 0))
+                new_share = float(after_mix.get(label, 0))
+                if abs(new_share - old_share) > 0.1:
+                    side_effect_warnings.append(
+                        f"Target class {label!r} changed from "
+                        f"{old_share:.1%} to {new_share:.1%}."
+                    )
+        common_numeric = [
+            column for column in baseline.columns
+            if column in current.columns
+            and pd.to_numeric(baseline[column], errors="coerce").notna().sum() >= 2
+            and pd.to_numeric(current[column], errors="coerce").notna().sum() >= 2
+        ]
+        if len(common_numeric) > 1:
+            before_corr = pd.DataFrame({
+                column: pd.to_numeric(baseline[column], errors="coerce")
+                for column in common_numeric
+            }).corr()
+            after_corr = pd.DataFrame({
+                column: pd.to_numeric(current[column], errors="coerce")
+                for column in common_numeric
+            }).corr()
+            for left_index, left in enumerate(common_numeric):
+                for right in common_numeric[left_index + 1:]:
+                    old_corr = before_corr.loc[left, right]
+                    new_corr = after_corr.loc[left, right]
+                    if pd.notna(old_corr) and pd.notna(new_corr) and abs(
+                        new_corr - old_corr
+                    ) > 0.3:
+                        side_effect_warnings.append(
+                            f"Correlation between {left} and {right} changed "
+                            f"from {old_corr:.2f} to {new_corr:.2f}."
+                        )
+        if side_effect_warnings:
+            st.warning(
+                "Possible cleaning side effects:\n\n- "
+                + "\n- ".join(side_effect_warnings)
+            )
+        st.subheader("Before and after")
+        st.dataframe(pd.DataFrame([
+            {"Measure": "Rows", "Before": before["rows"], "After": after["rows"]},
+            {"Measure": "Columns", "Before": before["columns"], "After": after["columns"]},
+            {"Measure": "Missing cells", "Before": before["missing_cells"], "After": after["missing_cells"]},
+            {"Measure": "Missingness (%)", "Before": before["missing_percentage"], "After": after["missing_percentage"]},
+            {"Measure": "Exact duplicates", "Before": before["duplicate_rows"], "After": after["duplicate_rows"]},
+        ]), hide_index=True, use_container_width=True)
+        statistic_rows = []
+        for column, measures in comparison["statistics"].items():
+            for measure, values in measures.items():
+                statistic_rows.append({
+                    "Column": column,
+                    "Measure": "Median" if measure == "50%" else measure.title(),
+                    "Before": values["before"],
+                    "After": values["after"],
+                })
+        if statistic_rows:
+            with st.expander("Numeric summary statistics", expanded=False):
+                st.dataframe(
+                    pd.DataFrame(statistic_rows),
+                    hide_index=True,
+                    use_container_width=True,
+                )
+        st.subheader("Final quality gate")
+        missing_ack = st.checkbox(
+            "I reviewed missing values that remain",
+            key="cleaning_missing_ack",
+        )
+        target = st.session_state.get("cleaning_target_column")
+        pending_type_issues = detect_stage_issues(current, 2)
+        pending_category_issues = detect_stage_issues(current, 3)
+        pending_impossible = False
+        for column in current.columns:
+            column_name = str(column).casefold()
+            if not any(term in column_name for term in ("age", "percent", "percentage")):
+                continue
+            numeric_values = pd.to_numeric(current[column], errors="coerce")
+            invalid = numeric_values < 0
+            if "percent" in column_name or "percentage" in column_name:
+                invalid |= numeric_values > 100
+            pending_impossible |= bool(invalid.any())
+        quality_checks = [
+            ("No fully empty rows", not bool(current.isna().all(axis=1).any())),
+            ("No fully empty columns", not bool(current.isna().all(axis=0).any())),
+            ("No exact duplicate rows", not bool(current.duplicated().any())),
+            (
+                "Missing values acknowledged",
+                not bool(current.isna().any().any()) or missing_ack,
+            ),
+            ("Data types reviewed", not pending_type_issues),
+            ("Category labels reviewed", not pending_category_issues),
+            ("No obvious impossible bounds", not pending_impossible),
+            (
+                "Target selected for supervised modeling",
+                st.session_state.get("cleaning_model_task") == "Unsupervised"
+                or bool(target),
+            ),
+            ("At least one row remains", len(current) > 0),
+        ]
+        st.dataframe(pd.DataFrame([
+            {"Check": name, "Result": "PASS" if passed else "REVIEW"}
+            for name, passed in quality_checks
+        ]), hide_index=True, use_container_width=True)
+        if any(not passed for _, passed in quality_checks):
+            st.warning("Review the failed quality-gate items before calling this modeling-ready.")
+        numeric_columns = [
+            column for column in current.columns
+            if pd.api.types.is_numeric_dtype(current[column].dtype)
+        ]
+        if numeric_columns:
+            chart_column = st.selectbox(
+                "Overlay a numeric distribution",
+                numeric_columns,
+                key="cleaning_comparison_column",
+            )
+            chart_left, chart_right = st.columns(2)
+            chart_left.caption("Baseline")
+            chart_left.plotly_chart(
+                px.histogram(baseline, x=chart_column, nbins=30),
+                use_container_width=True,
+                key="cleaning_comparison_baseline_histogram",
+            )
+            chart_right.caption("Final")
+            chart_right.plotly_chart(
+                px.histogram(current, x=chart_column, nbins=30),
+                use_container_width=True,
+                key="cleaning_comparison_final_histogram",
+            )
+        st.subheader("Cleaning log")
+        st.dataframe(pd.DataFrame(st.session_state["cleaning_log"]),
+                     hide_index=True, use_container_width=True)
+        actions = st.session_state.get("cleaning_approved_actions", [])
+        model_code = st.session_state.get("cleaning_modeling_script", "")
+        package = BytesIO()
+        with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(
+                "source_data.csv",
+                baseline.to_csv(index=False).encode("utf-8-sig"),
+            )
+            archive.writestr(
+                "cleaned_data.csv",
+                current.to_csv(index=False).encode("utf-8-sig"),
+            )
+            archive.writestr(
+                "cleaning_log.json",
+                json.dumps(st.session_state["cleaning_log"], indent=2, default=str),
+            )
+            archive.writestr(
+                "quality_comparison.json",
+                json.dumps(comparison, indent=2, default=str),
+            )
+            archive.writestr(
+                "data_dictionary.csv",
+                build_data_dictionary(current).to_csv(index=False),
+            )
+            archive.writestr("modeling_preparation.py", model_code)
+            archive.writestr(
+                "reproduce_cleaning.py",
+                _cleaning_reproducible_script(actions),
+            )
+            with open(
+                os.path.join(os.path.dirname(__file__), "cleaning.py"),
+                encoding="utf-8",
+            ) as cleaning_module:
+                archive.writestr("cleaning.py", cleaning_module.read())
+        st.download_button(
+            "Download modeling-ready package (.zip)",
+            data=package.getvalue(),
+            file_name="adip_modeling_ready_package.zip",
+            mime="application/zip",
+            type="primary",
+            key="download_cleaning_package",
+        )
+        st.download_button(
+            "Download cleaned CSV",
+            current.to_csv(index=False).encode("utf-8-sig"),
+            file_name="cleaned_data.csv",
+            mime="text/csv",
+            key="download_staged_cleaned_csv",
+        )
+        return
+
+    if active_stage == 7:
+        st.subheader("Modeling preparation")
+        st.info(
+            "This stage generates code only. Imputers, encoders, and scalers are "
+            "fitted after the train/test split to avoid leakage."
+        )
+        columns = [str(column) for column in current.columns]
+        task = st.radio(
+            "Task type",
+            ["Classification", "Regression", "Unsupervised"],
+            horizontal=True,
+            key="cleaning_model_task",
+        )
+        target = st.selectbox(
+            "Target column",
+            [""] + columns,
+            key="cleaning_target_column",
+            disabled=task == "Unsupervised",
+        )
+        scale = st.selectbox(
+            "Numeric feature scaling",
+            ["Do not scale", "Standardize numeric features", "Scale numeric features to 0–1"],
+            key="cleaning_scaling",
+        )
+        test_share = st.slider(
+            "Test-set share",
+            min_value=0.1,
+            max_value=0.4,
+            value=0.2,
+            step=0.05,
+            key="cleaning_test_share",
+        )
+        if target and task != "Unsupervised":
+            st.session_state["cleaning_target_column"] = target
+            if task == "Classification":
+                counts = current[target].value_counts(normalize=True, dropna=True)
+                if len(counts) > 1 and counts.min() < 0.1:
+                    st.warning(
+                        "The target classes are imbalanced; the generated code "
+                        "uses stratified splitting and class weights."
+                    )
+        if st.button(
+            "Generate modeling preparation code",
+            type="primary",
+            disabled=task != "Unsupervised" and not target,
+            key="generate_modeling_preparation",
+        ):
+            code = _modeling_preparation_code(target, task, scale, test_share)
+            st.session_state["cleaning_modeling_script"] = code
+            st.session_state["cleaning_stage_done"][7] = True
+        code = st.session_state.get("cleaning_modeling_script")
+        if code:
+            st.code(code, language="python")
+            st.download_button(
+                "Download modeling preparation script",
+                code,
+                file_name="modeling_preparation.py",
+                mime="text/x-python",
+                key="download_modeling_preparation",
+            )
+        if st.button(
+            "Next stage: Compare",
+            type="primary",
+            key="cleaning_next_compare",
+        ):
+            st.session_state["cleaning_stage_done"][7] = bool(code)
+            st.session_state["cleaning_stage"] = 8
+            st.rerun()
+        return
+
+    st.subheader("Dataset preview")
+    st.dataframe(current.head(9), hide_index=True, use_container_width=True)
+    if active_stage == 1:
+        st.caption(
+            "Encoding problems are not inferred from parsed values. If characters "
+            "look corrupted, reload the source using the correct encoding."
+        )
+    elif active_stage == 2:
+        st.caption(
+            "Identifier-like columns are excluded from numeric conversion so "
+            "leading-zero identifiers are not treated as measurements."
+        )
+    elif active_stage == 5:
+        st.markdown("**Missingness diagnosis**")
+        missing_summary = pd.DataFrame([
+            {
+                "Column": str(column),
+                "Missing": int(current[column].isna().sum()),
+                "Missing (%)": (
+                    float(current[column].isna().mean() * 100)
+                    if len(current) else 0.0
+                ),
+            }
+            for column in current.columns
+        ])
+        st.dataframe(
+            missing_summary.sort_values("Missing (%)", ascending=False),
+            hide_index=True,
+            use_container_width=True,
+        )
+    if active_stage == 4:
+        st.caption(
+            "Key duplicates are reviewed separately; removing repeated keys keeps "
+            "the first or last row only, based on your choice."
+        )
+
+    issue_col, action_col = st.columns([1.05, 0.95], gap="medium")
+    selected_id = st.session_state.get("cleaning_selected_issue")
+    if selected_id not in {issue["id"] for issue in open_issues}:
+        selected_id = open_issues[0]["id"] if open_issues else None
+        st.session_state["cleaning_selected_issue"] = selected_id
+    with issue_col:
+        st.markdown("### Issues in this stage")
+        if not open_issues:
+            st.success("No open issues were detected in this stage.")
+        for issue in stage_open_issues:
+            skipped = f"{active_stage}:{issue['id']}" in skipped_issues
+            with st.container():
+                severity_label = (
+                    "safe" if issue["severity"] == "low"
+                    else "decide" if issue["severity"] in {"medium", "review"}
+                    else "high"
+                )
+                st.markdown(
+                    f'<div class="clean-card"><b>{issue["title"]}</b>'
+                    f'<br><span class="clean-muted">{issue["count"]:,} affected · '
+                    f'{severity_label}{" · skipped" if skipped else ""}</span></div>',
+                    unsafe_allow_html=True,
+                )
+                if not skipped and st.button(
+                    "Review",
+                    key=f"cleaning_select_{active_stage}_{issue['id']}",
+                    use_container_width=True,
+                ):
+                    st.session_state["cleaning_selected_issue"] = issue["id"]
+                    st.session_state.pop("cleaning_pending_preview", None)
+                    st.rerun()
+    issue = next(
+        (candidate for candidate in open_issues if candidate["id"] == selected_id),
+        None,
+    )
+    with action_col:
+        if issue is None:
+            st.markdown("### Suggested next step")
+            st.write(
+                "There are no unresolved findings in this stage. Continue when "
+                "you are ready, or inspect a skipped issue in the log."
+            )
+        else:
+            st.markdown(f"### {issue['title']}")
+            st.markdown(
+                f'<div class="clean-card"><b>Suggested fix:</b> Review the '
+                f'evidence, preview the effect, then apply or skip it.</div>',
+                unsafe_allow_html=True,
+            )
+            action, parameters = _cleaning_action_parameters(active_stage, issue)
+            if action == "treat_missing":
+                strategy = parameters.pop("strategy")
+                action = {
+                    "Median": "fill_median",
+                    "Mean": "fill_mean",
+                    "Most frequent": "fill_mode",
+                    "Use Unknown": "fill_unknown",
+                    "Forward fill": "forward_fill",
+                    "Interpolate": "interpolate",
+                    "Drop rows": "drop_missing_rows",
+                    "Drop column": "drop_missing_column",
+                    "Use a value I enter": "fill_constant",
+                }.get(strategy)
+                if action == "fill_constant":
+                    parameters["value"] = parameters.get("value", "")
+            elif action == "review_outliers":
+                strategy = parameters.pop("strategy")
+                action = {
+                    "Flag only": "flag_outliers",
+                    "Cap to IQR limits": "cap_outliers",
+                    "Remove rows": "drop_outliers",
+                }[strategy]
+
+            preview_signature = json.dumps(
+                {
+                    "version": current_version["number"],
+                    "stage": active_stage,
+                    "issue": issue["id"],
+                    "action": action,
+                    "parameters": parameters,
+                },
+                sort_keys=True,
+                default=str,
+            )
+            if st.button(
+                "Preview fix",
+                type="primary",
+                key=f"preview_cleaning_{active_stage}_{issue['id']}",
+                disabled=action is None,
+            ):
+                try:
+                    preview, impact = apply_reviewed_action(
+                        current, action, parameters
+                    )
+                    st.session_state["cleaning_pending_preview"] = {
+                        "signature": preview_signature,
+                        "data": preview,
+                        "impact": impact,
+                        "action": action,
+                        "parameters": parameters,
+                        "issue": issue,
+                        "stage": active_stage,
+                    }
+                except (TypeError, ValueError, OverflowError) as error:
+                    st.error(f"Could not preview this fix: {error}")
+            pending = st.session_state.get("cleaning_pending_preview")
+            if pending and pending.get("signature") == preview_signature:
+                impact = pending["impact"]
+                if impact["failed_values"]:
+                    st.warning(
+                        "Values that could not be converted: "
+                        + ", ".join(map(str, impact["failed_values"][:20]))
+                    )
+                st.caption(
+                    f"Preview impact: {impact['rows_affected']:,} row(s) and "
+                    f"{impact['cells_affected']:,} cell(s)."
+                )
+                if issue["action"] == "treat_missing":
+                    column = issue["column"]
+                    before_values = pd.to_numeric(current[column], errors="coerce")
+                    after_values = pd.to_numeric(
+                        pending["data"][column], errors="coerce"
+                    )
+                    st.dataframe(
+                        pd.DataFrame([
+                            {
+                                "Measure": "Mean",
+                                "Before": before_values.mean(),
+                                "After": after_values.mean(),
+                            },
+                            {
+                                "Measure": "Median",
+                                "Before": before_values.median(),
+                                "After": after_values.median(),
+                            },
+                            {
+                                "Measure": "Standard deviation",
+                                "Before": before_values.std(),
+                                "After": after_values.std(),
+                            },
+                        ]),
+                        hide_index=True,
+                        use_container_width=True,
+                    )
+                before_col, after_col = st.columns(2)
+                with before_col:
+                    st.caption("Before")
+                    if issue["action"] == "drop_key_duplicates":
+                        before_sample = current.loc[
+                            current.duplicated(
+                                subset=[issue["column"]], keep=False
+                            )
+                        ].head(8)
+                    elif issue["action"] == "drop_exact_duplicates":
+                        before_sample = current.loc[
+                            current.duplicated(keep=False)
+                        ].head(8)
+                    else:
+                        before_sample = current.head(8)
+                    st.dataframe(before_sample, hide_index=True)
+                with after_col:
+                    st.caption("After")
+                    if issue["action"] == "drop_key_duplicates":
+                        after_sample = pending["data"].loc[
+                            pending["data"].duplicated(
+                                subset=[issue["column"]], keep=False
+                            )
+                        ].head(8)
+                    elif issue["action"] == "drop_exact_duplicates":
+                        after_sample = pending["data"].loc[
+                            pending["data"].duplicated(keep=False)
+                        ].head(8)
+                    else:
+                        after_sample = pending["data"].head(8)
+                    st.dataframe(after_sample, hide_index=True)
+                if st.button(
+                    "Apply fix",
+                    type="primary",
+                    key=f"apply_cleaning_{active_stage}_{issue['id']}",
+                ):
+                    if not impact["rows_affected"] and not impact["cells_affected"]:
+                        st.info("This fix would not change the dataset.")
+                    else:
+                        new_number = current_version["number"] + 1
+                        versions.append({
+                            "number": new_number,
+                            "stage": stage_title,
+                            "data": pending["data"],
+                        })
+                        entry = {
+                            "Version": new_number,
+                            "Stage": stage_title,
+                            "Issue": issue["title"],
+                            "Action": pending["action"],
+                            "Parameters": pending["parameters"],
+                            "Decision": "Applied",
+                            "Rows affected": impact["rows_affected"],
+                            "Cells affected": impact["cells_affected"],
+                        }
+                        st.session_state["cleaning_versions"] = versions
+                        st.session_state["cleaning_log"].append(entry)
+                        st.session_state.setdefault(
+                            "cleaning_approved_actions", []
+                        ).append({
+                            "stage": stage_title,
+                            "title": issue["title"],
+                            "action": pending["action"],
+                            "parameters": pending["parameters"],
+                        })
+                        st.session_state.pop("cleaning_pending_preview", None)
+                        try:
+                            st.session_state["cleaning_current_profile"] = (
+                                profile_cleaning_dataset(pending["data"])
+                            )
+                            st.session_state.pop("cleaning_profile_error", None)
+                        except requests.RequestException as error:
+                            st.session_state["cleaning_profile_error"] = (
+                                f"The change was saved as Version {new_number}, but "
+                                f"the profile could not be refreshed: {error}"
+                            )
+                        except (KeyError, TypeError, ValueError) as error:
+                            st.session_state["cleaning_profile_error"] = (
+                                f"The change was saved as Version {new_number}, but "
+                                f"the refreshed profile was invalid: {error}"
+                            )
+                        st.rerun()
+            if st.button(
+                "Skip issue",
+                key=f"skip_cleaning_{active_stage}_{issue['id']}",
+            ):
+                skipped_issues.add(f"{active_stage}:{issue['id']}")
+                st.session_state["cleaning_stage_skipped_issues"] = list(
+                    skipped_issues
+                )
+                st.session_state["cleaning_log"].append({
+                    "Version": current_version["number"],
+                    "Stage": stage_title,
+                    "Issue": issue["title"],
+                    "Action": "Skip",
+                    "Parameters": {},
+                    "Decision": "Skipped by user",
+                    "Rows affected": 0,
+                    "Cells affected": 0,
+                })
+                st.session_state.pop("cleaning_pending_preview", None)
+                st.rerun()
+        if st.button(
+            "Undo last change",
+            key=f"undo_cleaning_{active_stage}",
+            disabled=len(versions) <= 2,
+        ):
+            prior = versions[-2]["data"].copy(deep=True)
+            new_number = current_version["number"] + 1
+            versions.append({
+                "number": new_number,
+                "stage": f"Undo Version {current_version['number']}",
+                "data": prior,
+            })
+            st.session_state["cleaning_versions"] = versions
+            st.session_state["cleaning_log"].append({
+                "Version": new_number,
+                "Stage": stage_title,
+                "Issue": "Restore previous version",
+                "Action": "Undo",
+                "Parameters": {},
+                "Decision": "Restored prior version",
+                "Rows affected": 0,
+                "Cells affected": 0,
+            })
+            st.session_state.pop("cleaning_pending_preview", None)
+            st.rerun()
+
+    if active_stage == 7:
+        return
+    st.markdown("---")
+    previous_col, spacer, next_col = st.columns([1, 3, 1])
+    with previous_col:
+        if st.button(
+            "Previous stage",
+            disabled=active_stage == 0,
+            key=f"cleaning_previous_{active_stage}",
+        ):
+            st.session_state["cleaning_stage"] = active_stage - 1
+            st.rerun()
+    with next_col:
+        if st.button(
+            "Next stage",
+            type="primary",
+            key=f"cleaning_next_{active_stage}",
+        ):
+            for issue in open_issues:
+                skipped_issues.add(f"{active_stage}:{issue['id']}")
+                st.session_state["cleaning_log"].append({
+                    "Version": current_version["number"],
+                    "Stage": stage_title,
+                    "Issue": issue["title"],
+                    "Action": "Skip stage",
+                    "Parameters": {},
+                    "Decision": "Skipped by user",
+                    "Rows affected": 0,
+                    "Cells affected": 0,
+                })
+            st.session_state["cleaning_stage_skipped_issues"] = list(skipped_issues)
+            st.session_state["cleaning_stage_done"][active_stage] = True
+            st.session_state["cleaning_stage"] = min(active_stage + 1, 8)
+            st.session_state.pop("cleaning_pending_preview", None)
+            st.rerun()
 
 
 def render_reasoning_modeling() -> None:

@@ -6,6 +6,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
+from analysis_recommendations import parse_analysis_dates
+
 
 _AGGREGATIONS = {"Sum": "sum", "Mean": "mean", "Median": "median"}
 _FREQUENCIES = {
@@ -63,6 +65,13 @@ def descriptive_date_columns(dataset: pd.DataFrame, profile: dict) -> list[str]:
             candidates.update(
                 name for name in hidden_datetimes if isinstance(name, str)
             )
+    for column in dataset.columns:
+        parsed = parse_analysis_dates(dataset[column], str(column))
+        non_missing = dataset[column].notna()
+        if non_missing.any() and (
+            parsed[non_missing].notna().mean() >= 0.8
+        ):
+            candidates.add(str(column))
     return [
         str(column)
         for column in dataset.columns
@@ -156,10 +165,9 @@ def build_descriptive_summary(
     valid_values = frame[value_field].notna()
     frame = frame.loc[valid_values].copy()
     if date_column is not None:
-        timestamps = pd.to_datetime(
+        timestamps = parse_analysis_dates(
             dataset[date_column].reset_index(drop=True),
-            errors="coerce",
-            utc=True,
+            date_column,
         )
         frame[timestamp_field] = timestamps.loc[frame.index].dt.tz_convert(None)
         frame = frame.dropna(subset=[timestamp_field])

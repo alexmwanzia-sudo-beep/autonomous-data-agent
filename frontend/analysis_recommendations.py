@@ -7,8 +7,21 @@ import pandas as pd
 
 
 TARGET_NAME_PATTERN = re.compile(
-    r"(^|[_\s-])(target|outcome|label|class|status|result|sales|revenue|"
+    r"(^|[_\s-])(target|outcome|label|class|status|result|gross|sales|revenue|"
     r"amount|price|churn|conversion|demand|stockout|profit|cost)([_\s-]|$)",
+    re.IGNORECASE,
+)
+YEAR_NAME_PATTERN = re.compile(
+    r"^(?:year|yr|fiscal[_\s-]?year|calendar[_\s-]?year)$",
+    re.IGNORECASE,
+)
+MONETARY_NAME_PATTERN = re.compile(
+    r"(^|[_\s-])(gross|revenue|sales|amount|price|cost|profit|income|"
+    r"total|spend|value)([_\s-]|$)",
+    re.IGNORECASE,
+)
+_CURRENCY_TOKEN_PATTERN = re.compile(
+    r"[$€£¥₹]|\b(?:USD|EUR|GBP|KES|CAD|AUD)\b",
     re.IGNORECASE,
 )
 IDENTIFIER_NAME_PATTERN = re.compile(
@@ -19,6 +32,141 @@ TIME_NAME_PATTERN = re.compile(
     r"date|time|timestamp|period|month|year|week|day",
     re.IGNORECASE,
 )
+
+
+def parse_analysis_dates(series: pd.Series, column_name: str) -> pd.Series:
+    """Parse date-like fields, including numeric columns explicitly named as years."""
+    if pd.api.types.is_datetime64_any_dtype(series.dtype):
+        return pd.to_datetime(series, errors="coerce", utc=True)
+    if YEAR_NAME_PATTERN.fullmatch(str(column_name).strip()):
+        numeric = pd.to_numeric(series, errors="coerce")
+        valid_year = (
+            numeric.notna()
+            & numeric.between(1000, 9999)
+            & numeric.mod(1).eq(0)
+        )
+        year_text = numeric.where(valid_year).astype("Int64").astype("string")
+        return pd.to_datetime(year_text, format="%Y", errors="coerce", utc=True)
+    if pd.api.types.is_numeric_dtype(series.dtype):
+        return pd.Series(
+            pd.NaT,
+            index=series.index,
+            dtype="datetime64[ns, UTC]",
+        )
+    return pd.to_datetime(series, errors="coerce", format="mixed", utc=True)
+
+
+def coerce_currency_columns(dataset: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """Convert strongly currency-like text fields to numeric values."""
+    result = dataset.copy()
+    inferred = []
+    for position in range(result.shape[1]):
+        series = result.iloc[:, position]
+        if not (
+            pd.api.types.is_object_dtype(series.dtype)
+            or pd.api.types.is_string_dtype(series.dtype)
+        ):
+            continue
+        non_missing = series.dropna().astype(str).str.strip()
+        if non_missing.empty:
+            continue
+        parsed = []
+        currency_tokens = 0
+        for value in series:
+            if pd.isna(value):
+                parsed.append(np.nan)
+                continue
+            text = str(value).strip()
+            currency_tokens += bool(_CURRENCY_TOKEN_PATTERN.search(text))
+            negative_parentheses = text.startswith("(") and text.endswith(")")
+            if negative_parentheses:
+                text = text[1:-1]
+            text = re.sub(
+                r"\b(?:USD|EUR|GBP|KES|CAD|AUD)\b",
+                "",
+                text,
+                flags=re.IGNORECASE,
+            )
+            text = re.sub(r"[\s,$€£¥₹]", "", text)
+            if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text):
+                parsed.append(np.nan)
+                continue
+            number = float(text)
+            parsed.append(-abs(number) if negative_parentheses else number)
+
+        parse_share = sum(pd.notna(value) for value in parsed) / len(non_missing)
+        currency_share = currency_tokens / len(non_missing)
+        column_name = str(result.columns[position])
+        is_monetary_name = bool(MONETARY_NAME_PATTERN.search(column_name))
+        if parse_share < 0.8 or not (is_monetary_name or currency_share >= 0.8):
+            continue
+        result.isetitem(
+            position,
+            pd.to_numeric(
+                pd.Series(parsed, index=series.index),
+                errors="coerce",
+            ),
+        )
+        inferred.append(column_name)
+    return result, inferred
+
+
+def coerce_year_columns(dataset: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """Treat well-formed fields named YEAR as calendar dates, not measures."""
+    result = dataset.copy()
+    inferred = []
+    for position in range(result.shape[1]):
+        column_name = str(result.columns[position])
+        if not YEAR_NAME_PATTERN.fullmatch(column_name.strip()):
+            continue
+        series = result.iloc[:, position]
+        parsed = parse_analysis_dates(series, column_name)
+        non_missing = series.notna()
+        if (
+            non_missing.any()
+            and parsed[non_missing].notna().mean() >= 0.8
+        ):
+            result.isetitem(position, parsed)
+            inferred.append(column_name)
+    return result, inferred
+
+
+def data_readiness_score(dataset: pd.DataFrame) -> int:
+    """Return a transparent, deterministic data-health score from 0 to 100."""
+    if not isinstance(dataset, pd.DataFrame):
+        raise TypeError("Data readiness requires a pandas DataFrame.")
+    if dataset.empty or dataset.shape[1] == 0:
+        return 0
+
+    missing_share = float(dataset.isna().to_numpy().mean())
+    duplicate_share = float(dataset.duplicated().mean()) if len(dataset) else 0.0
+    numeric_columns = [
+        position
+        for position, dtype in enumerate(dataset.dtypes)
+        if pd.api.types.is_numeric_dtype(dtype)
+        and not pd.api.types.is_bool_dtype(dtype)
+        and not pd.api.types.is_complex_dtype(dtype)
+    ]
+    non_finite_share = 0.0
+    if numeric_columns:
+        numeric_values = dataset.iloc[:, numeric_columns].apply(
+            pd.to_numeric,
+            errors="coerce",
+        )
+        values = numeric_values.to_numpy(dtype=float, na_value=np.nan)
+        observed = ~np.isnan(values)
+        non_finite_share = (
+            float((observed & ~np.isfinite(values)).sum() / observed.sum())
+            if observed.any()
+            else 0.0
+        )
+    score = 100 * (
+        1
+        - 0.6 * missing_share
+        - 0.25 * duplicate_share
+        - 0.15 * non_finite_share
+    )
+    return max(0, min(100, round(score)))
 
 
 def _numeric_columns(dataset: pd.DataFrame) -> list[str]:
@@ -48,27 +196,20 @@ def _date_columns(dataset: pd.DataFrame) -> list[dict]:
     candidates = []
     for column in dataset.columns:
         series = dataset[column]
-        if pd.api.types.is_datetime64_any_dtype(series.dtype):
-            parsed = pd.to_datetime(series, errors="coerce", utc=True)
-        elif (
+        if pd.api.types.is_bool_dtype(series.dtype):
+            continue
+        if (
             pd.api.types.is_numeric_dtype(series.dtype)
-            or pd.api.types.is_bool_dtype(series.dtype)
+            and not YEAR_NAME_PATTERN.fullmatch(str(column).strip())
         ):
             continue
-        else:
-            values = series.dropna().astype(str).str.strip()
-            if values.empty:
-                continue
-            parsed_values = pd.to_datetime(
-                values,
-                errors="coerce",
-                utc=True,
-                format="mixed",
-            )
-            parse_share = float(parsed_values.notna().mean())
-            if parse_share < 0.8:
-                continue
-            parsed = pd.to_datetime(series, errors="coerce", utc=True, format="mixed")
+        parsed = parse_analysis_dates(series, str(column))
+        non_missing = series.notna()
+        if (
+            non_missing.any()
+            and parsed[non_missing].notna().mean() < 0.8
+        ):
+            continue
 
         valid = parsed.dropna()
         if len(valid) < 8 or valid.nunique() < 4:
