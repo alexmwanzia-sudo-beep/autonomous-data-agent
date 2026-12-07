@@ -87,6 +87,7 @@ def build_post_analysis_diagnostics(profile: dict) -> list[dict]:
                 diagnostics.append(
                     {
                         "id": identity,
+                        "columns": [column] if isinstance(column, str) else [],
                         "category": str(finding.get("dimension") or "Data quality"),
                         "severity": str(finding.get("severity") or "Review").title(),
                         "title": title,
@@ -111,6 +112,7 @@ def build_post_analysis_diagnostics(profile: dict) -> list[dict]:
             diagnostics.append(
                 {
                     "id": f"iqr_outliers:{column}",
+                    "columns": [str(column)],
                     "category": "Distribution",
                     "severity": "Review",
                     "title": f"Potential extreme values in {column}",
@@ -158,6 +160,7 @@ def build_post_analysis_diagnostics(profile: dict) -> list[dict]:
                 diagnostics.append(
                     {
                         "id": f"correlation:{index}:{left}:{right}",
+                        "columns": [left, right],
                         "category": "Relationship",
                         "severity": "Review",
                         "title": f"Fields move together: {left} and {right}",

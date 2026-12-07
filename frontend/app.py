@@ -1,5 +1,6 @@
 from io import BytesIO
 import hashlib
+from html import escape
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 from analysis_advanced import (
     cohort_comparison,
@@ -27,6 +29,9 @@ from analysis_recommendations import (
     data_readiness_score,
     parse_analysis_dates,
 )
+from analysis_findings import collect_analysis_findings
+from analysis_followups import run_dynamic_follow_up
+from analysis_semantics import build_column_meaning_findings
 from cleaning import (
     apply_cleaning_actions,
     apply_stage1_actions,
@@ -66,21 +71,49 @@ def render_adip_theme() -> None:
     st.markdown(
         """
         <style>
-        [data-testid="stAppViewContainer"] {
-            background: #0b1425;
-            color: #e7eefb;
+        :root {
+            --adip-bg: #0b1425;
+            --adip-panel: #12243a;
+            --adip-panel-soft: #152840;
+            --adip-border: #294563;
+            --adip-text: #e7eefb;
+            --adip-muted: #91a8c4;
+            --adip-teal: #35d4c0;
         }
-        [data-testid="stHeader"] { background: rgba(11, 20, 37, .96); }
+        [data-testid="stAppViewContainer"] {
+            background: var(--adip-bg);
+            color: var(--adip-text);
+        }
+        [data-testid="stHeader"] {
+            background: rgba(11, 20, 37, .96);
+            border-bottom: 1px solid #203650;
+        }
         [data-testid="stSidebar"] {
             background: #111f34;
             border-right: 1px solid #263d5a;
+            min-width: 248px;
         }
         [data-testid="stAppViewContainer"] .main .block-container {
             max-width: 1680px;
-            padding-top: 1.15rem;
+            padding: 0.55rem 1.25rem 2rem;
+        }
+        [data-testid="stMainBlockContainer"] {
+            padding-top: 0.55rem;
+        }
+        [data-testid="stToolbar"] { visibility: hidden; }
+        footer { visibility: hidden; }
+        #MainMenu { visibility: hidden; }
+        h1, h2, h3, h4, p, span, label {
+            color: var(--adip-text);
+        }
+        h1 { font-size: 1.72rem !important; letter-spacing: -0.02em; }
+        h2 { font-size: 1.32rem !important; }
+        h3 { font-size: 1.08rem !important; }
+        .stCaption, [data-testid="stCaptionContainer"] {
+            color: var(--adip-muted) !important;
         }
         [data-testid="stMetric"] {
-            background: #152840;
+            background: var(--adip-panel-soft);
             border: 1px solid #294563;
             border-radius: 9px;
             padding: .8rem 1rem;
@@ -94,20 +127,21 @@ def render_adip_theme() -> None:
         [data-testid="stDataFrame"] {
             border: 1px solid #294563;
             border-radius: 8px;
+            overflow: hidden;
         }
         [data-testid="stTextInput"] input,
         [data-testid="stTextArea"] textarea,
         [data-testid="stNumberInput"] input {
             background: #0f1d30;
-            color: #e7eefb;
+            color: var(--adip-text);
             border-color: #294563;
         }
         [data-testid="stTabs"] button[aria-selected="true"] {
-            color: #35d4c0;
+            color: var(--adip-teal);
             border-bottom-color: #24cdb8;
         }
         [data-testid="stExpander"] {
-            background: #12243a;
+            background: var(--adip-panel);
             border: 1px solid #294563;
             border-radius: 8px;
         }
@@ -116,11 +150,82 @@ def render_adip_theme() -> None:
             background: #0f1d30;
             border-color: #294563;
         }
-        div.stButton > button { border-color: #294563; }
+        div.stButton > button {
+            border-color: #294563;
+            background: #152840;
+            color: #dce7f5;
+            border-radius: 7px;
+        }
         div.stButton > button[kind="primary"] {
             background: #24cdb8;
             color: #071727;
             border: 0;
+        }
+        [data-testid="stFileUploader"] section {
+            background: #12243a;
+            border: 1px dashed #4a6687;
+            border-radius: 10px;
+        }
+        [data-testid="stSidebar"] [role="radiogroup"] label {
+            border-radius: 7px;
+            margin: 1px 0;
+            padding: 7px 8px;
+        }
+        [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+            background: #182f49;
+            border-left: 3px solid #35d4c0;
+        }
+        .adip-workbench-bar {
+            display: flex;
+            align-items: center;
+            min-height: 58px;
+            padding: 0.2rem 0.15rem 0.75rem;
+            border-bottom: 1px solid #203650;
+            margin-bottom: 0.35rem;
+        }
+        .adip-workbench-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 1.02rem;
+            font-weight: 680;
+            color: #e7eefb;
+        }
+        .adip-workbench-mark {
+            color: #35d4c0;
+            font-size: 1.15rem;
+        }
+        .adip-sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 0.15rem 0 0.8rem;
+            color: #e7eefb;
+            font-size: 0.98rem;
+            font-weight: 720;
+        }
+        .adip-sidebar-brand span {
+            color: #35d4c0;
+        }
+        .adip-nav-group {
+            color: #91a8c4;
+            font-size: 0.69rem;
+            letter-spacing: 0.11em;
+            text-transform: uppercase;
+            margin: 0.9rem 0 0.25rem;
+        }
+        .adip-panel-card {
+            background: #12243a;
+            border: 1px solid #294563;
+            border-radius: 9px;
+            padding: 1rem;
+        }
+        @media (max-width: 900px) {
+            [data-testid="stSidebar"] { min-width: 220px; }
+            [data-testid="stAppViewContainer"] .main .block-container {
+                padding-left: 0.6rem;
+                padding-right: 0.6rem;
+            }
         }
         </style>
         """,
@@ -561,6 +666,150 @@ def request_post_analysis_diagnostics(
     return response
 
 
+def request_dynamic_analysis(findings: list[dict], business_context: str) -> dict:
+    response = post_json(
+        "/dynamic-analysis",
+        {
+            "findings": findings,
+            "business_context": business_context,
+        },
+        timeout=(5, 300),
+    )
+    expected_response_fields = {
+        "status",
+        "executive_summary",
+        "findings",
+        "recommended_next_steps",
+        "questions_to_validate",
+        "limitations",
+        "follow_up_analyses",
+    }
+    if (
+        not isinstance(response, dict)
+        or set(response) != expected_response_fields
+        or response.get("status") != "complete"
+    ):
+        raise ValueError("The assistant returned an invalid dynamic analysis report.")
+
+    def validate_text(value: object, field: str, maximum: int = 2000) -> None:
+        if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+            raise ValueError(f"The assistant returned invalid {field} text.")
+
+    def validate_text_list(
+        value: object,
+        field: str,
+        maximum_items: int,
+    ) -> None:
+        if (
+            not isinstance(value, list)
+            or not 1 <= len(value) <= maximum_items
+            or any(
+                not isinstance(item, str) or not item.strip() or len(item) > 1000
+                for item in value
+            )
+        ):
+            raise ValueError(f"The assistant returned an invalid {field} list.")
+
+    validate_text(response.get("executive_summary"), "executive_summary", 3000)
+    report_findings = response.get("findings")
+    if not isinstance(report_findings, list) or len(report_findings) > 8:
+        raise ValueError("The assistant returned an invalid findings list.")
+    finding_fields = {
+        "priority",
+        "title",
+        "evidence",
+        "data_interpretation",
+        "business_interpretation",
+        "validation_question",
+    }
+    findings_by_id = {
+        item.get("id"): item
+        for item in findings
+        if isinstance(item, dict)
+    }
+    allowed_finding_ids = set(findings_by_id)
+    for item in report_findings:
+        if not isinstance(item, dict) or set(item) != finding_fields:
+            raise ValueError("The assistant returned an invalid finding.")
+        if item.get("priority") not in {"High", "Medium", "Low"}:
+            raise ValueError("The assistant returned an invalid finding priority.")
+        for field in finding_fields - {"priority"}:
+            validate_text(item.get(field), f"finding.{field}")
+
+    steps = response.get("recommended_next_steps")
+    step_fields = {"priority", "action", "reason"}
+    if not isinstance(steps, list) or len(steps) > 5:
+        raise ValueError("The assistant returned an invalid recommended steps list.")
+    for item in steps:
+        if not isinstance(item, dict) or set(item) != step_fields:
+            raise ValueError("The assistant returned an invalid recommended step.")
+        if item.get("priority") not in {"High", "Medium", "Low"}:
+            raise ValueError("The assistant returned an invalid step priority.")
+        validate_text(item.get("action"), "step.action")
+        validate_text(item.get("reason"), "step.reason")
+
+    validate_text_list(response.get("questions_to_validate"), "questions", 6)
+    validate_text_list(response.get("limitations"), "limitations", 6)
+
+    follow_ups = response.get("follow_up_analyses")
+    follow_up_fields = {
+        "title",
+        "analysis_type",
+        "based_on_findings",
+        "question",
+        "approach",
+        "columns",
+        "expected_insight",
+    }
+    if not isinstance(follow_ups, list) or len(follow_ups) > 5:
+        raise ValueError("The assistant returned an invalid follow-up analyses list.")
+    for item in follow_ups:
+        if not isinstance(item, dict) or set(item) != follow_up_fields:
+            raise ValueError("The assistant returned an invalid follow-up analysis.")
+        for field in ("title", "question", "approach", "expected_insight"):
+            validate_text(item.get(field), f"follow_up_analysis.{field}", 800)
+        analysis_type = item.get("analysis_type")
+        if not isinstance(analysis_type, str):
+            raise ValueError("The assistant returned an unsupported analysis type.")
+        column_limits = {
+            "target_screening": (1, 1),
+            "conditional_relationships": (1, 1),
+            "numeric_association": (2, 2),
+            "multivariate_anomaly_screening": (2, 8),
+        }.get(analysis_type)
+        if column_limits is None:
+            raise ValueError("The assistant returned an unsupported analysis type.")
+        for field, minimum, maximum in (
+            ("based_on_findings", 1, 4),
+            ("columns", column_limits[0], column_limits[1]),
+        ):
+            values = item.get(field)
+            if (
+                not isinstance(values, list)
+                or not minimum <= len(values) <= maximum
+                or any(not isinstance(value, str) or not value for value in values)
+                or (
+                    field == "based_on_findings"
+                    and any(value not in allowed_finding_ids for value in values)
+                )
+                or (
+                    field == "columns"
+                    and any(
+                        value not in {
+                            column
+                            for identity in item["based_on_findings"]
+                            for column in findings_by_id[identity]["columns"]
+                        }
+                        for value in values
+                    )
+                )
+            ):
+                raise ValueError(
+                    f"The assistant returned an invalid follow-up {field} list."
+                )
+    return response
+
+
 def render_profile_ai_brief(profile: dict, business_context: str) -> None:
     st.subheader("Profile-specific AI analysis")
     st.write(
@@ -622,6 +871,314 @@ def render_profile_ai_brief(profile: dict, business_context: str) -> None:
             )
             st.markdown(f"**Question to validate:** {finding['validation_question']}")
     st.markdown("**Recommended next checks**")
+    for step in report["recommended_next_steps"]:
+        st.markdown(f"- **{step['action']}** — {step['reason']}")
+    if report["questions_to_validate"]:
+        st.markdown("**Questions to validate**")
+        for question in report["questions_to_validate"]:
+            st.markdown(f"- {question}")
+    if report["limitations"]:
+        st.caption("Limitations: " + " ".join(report["limitations"]))
+
+
+def render_dynamic_analysis(
+    profile: dict,
+    dataset: pd.DataFrame,
+    business_context: str,
+) -> None:
+    sensitive_columns = selected_sensitive_columns()
+    automatically_detected_sensitive = {
+        str(dataset.columns[position])
+        for position in range(len(dataset.columns))
+        if likely_sensitive_column(
+            str(dataset.columns[position]),
+            dataset.iloc[:, position],
+        )
+    }
+    excluded_columns = sensitive_columns | automatically_detected_sensitive
+    dataset_signature = st.session_state.get("dataset_signature")
+    result_scope = (
+        dataset_signature,
+        tuple(sorted(excluded_columns)),
+    )
+    if st.session_state.get("dynamic_analysis_results_scope") != result_scope:
+        st.session_state["dynamic_analysis_results"] = {}
+        st.session_state["dynamic_analysis_results_scope"] = result_scope
+        st.session_state["dynamic_analysis_run_errors"] = {}
+
+    findings = collect_analysis_findings(
+        profile,
+        dataset,
+        st.session_state,
+        excluded_columns,
+    )
+    base_signature = (
+        dataset_signature,
+        business_context.strip(),
+        tuple(sorted(excluded_columns)),
+    )
+    signature = (
+        *base_signature,
+        hashlib.sha256(
+            json.dumps(
+                findings,
+                ensure_ascii=False,
+                sort_keys=True,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest(),
+    )
+
+    def report_has_executable_follow_ups(report: object) -> bool:
+        if not isinstance(report, dict):
+            return False
+        follow_ups = report.get("follow_up_analyses")
+        if not isinstance(follow_ups, list):
+            return False
+        required_fields = {
+            "title",
+            "analysis_type",
+            "based_on_findings",
+            "question",
+            "approach",
+            "columns",
+            "expected_insight",
+        }
+        supported_types = {
+            "target_screening",
+            "conditional_relationships",
+            "numeric_association",
+            "multivariate_anomaly_screening",
+        }
+        return all(
+            isinstance(item, dict)
+            and set(item) == required_fields
+            and isinstance(item.get("analysis_type"), str)
+            and item.get("analysis_type") in supported_types
+            for item in follow_ups
+        )
+
+    st.write(
+        "This final step gathers aggregate findings from the profile and analyses "
+        "completed in this session. ADIP can identify connections and propose "
+        "supported analyses that you can run locally; it will not receive raw rows "
+        "or category examples."
+    )
+    metrics = st.columns(3)
+    metrics[0].metric("Findings collected", f"{len(findings):,}")
+    metrics[1].metric(
+        "Analysis sources",
+        f"{len({item['source'] for item in findings}):,}",
+    )
+    metrics[2].metric("Sensitive fields excluded", f"{len(excluded_columns):,}")
+
+    findings_frame = pd.DataFrame([
+        {
+            "Source": item["source"],
+            "Finding": item["finding"],
+            "Columns": ", ".join(item["columns"]) or "Dataset-level",
+            "Evidence": json.dumps(
+                item["evidence"],
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=True,
+            ),
+            "Suggested next check": item["suggested_next_check"],
+        }
+        for item in findings
+    ])
+    st.dataframe(
+        findings_frame,
+        hide_index=True,
+        use_container_width=True,
+    )
+    st.caption(
+        "Column examples and row-level records are excluded. Explicitly marked "
+        "sensitive fields and detected email/phone fields are omitted from findings. "
+        "The model request is capped at the 100 highest-interesting findings. "
+        "Suggested analyses run locally from a fixed, validated menu."
+    )
+
+    existing_report = st.session_state.get("dynamic_analysis_report")
+    previous_report_signature = st.session_state.get(
+        "dynamic_analysis_report_signature"
+    )
+    report_base_matches = (
+        isinstance(existing_report, dict)
+        and isinstance(previous_report_signature, tuple)
+        and previous_report_signature[:3] == base_signature
+    )
+    existing_report_is_executable = report_has_executable_follow_ups(existing_report)
+    report_matches_dataset = (
+        report_base_matches and existing_report_is_executable
+    )
+    report_matches_findings = (
+        report_matches_dataset and previous_report_signature == signature
+    )
+    if st.button(
+        "Re-synthesize with ADIP"
+        if report_base_matches
+        and (not existing_report_is_executable or not report_matches_findings)
+        else "Synthesize findings with ADIP",
+        type="primary",
+        key="run_dynamic_analysis",
+    ):
+        try:
+            with st.spinner("Looking for connections across the collected findings..."):
+                report = request_dynamic_analysis(findings, business_context.strip())
+            st.session_state["dynamic_analysis_report"] = report
+            st.session_state["dynamic_analysis_report_signature"] = signature
+            st.session_state.pop("dynamic_analysis_report_error", None)
+        except requests.Timeout:
+            st.session_state["dynamic_analysis_report_error"] = (
+                "The dynamic analysis timed out. Your collected findings are unchanged; "
+                "submit again to retry."
+            )
+        except requests.RequestException as error:
+            st.session_state["dynamic_analysis_report_error"] = (
+                f"Could not generate the dynamic analysis: {error}"
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            st.session_state["dynamic_analysis_report_error"] = (
+                f"Could not read the dynamic analysis response: {error}"
+            )
+
+    error = st.session_state.get("dynamic_analysis_report_error")
+    if error:
+        st.error(error)
+    report = st.session_state.get("dynamic_analysis_report")
+    previous_report_signature = st.session_state.get(
+        "dynamic_analysis_report_signature"
+    )
+    report_base_matches = (
+        isinstance(report, dict)
+        and isinstance(previous_report_signature, tuple)
+        and previous_report_signature[:3] == base_signature
+    )
+    report_matches_dataset = (
+        report_base_matches and report_has_executable_follow_ups(report)
+    )
+    report_matches_findings = (
+        report_matches_dataset and previous_report_signature == signature
+    )
+    if (
+        not isinstance(report, dict)
+        or not report_matches_dataset
+    ):
+        if report_base_matches:
+            st.warning(
+                "This saved report predates executable follow-up analyses. "
+                "Re-synthesize to refresh it."
+            )
+        return
+    if not report_matches_findings:
+        st.info(
+            "New analysis results are included in the findings above. Re-synthesize "
+            "to have ADIP interpret them."
+        )
+
+    st.subheader("Cross-finding analysis")
+    st.info(report["executive_summary"])
+    for finding in report["findings"]:
+        with st.expander(
+            f"{finding['priority']} · {finding['title']}",
+            expanded=False,
+        ):
+            st.markdown(f"**Evidence:** {finding['evidence']}")
+            st.markdown(f"**Interpretation:** {finding['data_interpretation']}")
+            st.markdown(
+                f"**Possible business meaning:** {finding['business_interpretation']}"
+            )
+            st.markdown(f"**Question to validate:** {finding['validation_question']}")
+
+    st.subheader("Suggested analyses")
+    follow_up_analyses = report["follow_up_analyses"]
+    finding_by_id = {item["id"]: item["finding"] for item in findings}
+    run_results = st.session_state.get("dynamic_analysis_results", {})
+    run_errors = st.session_state.get("dynamic_analysis_run_errors", {})
+    if follow_up_analyses:
+        for analysis in follow_up_analyses:
+            analysis_id = hashlib.sha256(
+                json.dumps(
+                    analysis,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    allow_nan=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()[:20]
+            with st.expander(analysis["title"], expanded=False):
+                st.markdown(f"**Question:** {analysis['question']}")
+                st.markdown(f"**Approach:** {analysis['approach']}")
+                st.markdown(
+                    f"**Analysis type:** `{analysis['analysis_type']}`"
+                )
+                st.markdown(
+                    "**Fields:** "
+                    + (", ".join(analysis["columns"]) or "Dataset-level")
+                )
+                st.markdown(
+                    "**Based on:** "
+                    + "; ".join(
+                        finding_by_id.get(identity, identity)
+                        for identity in analysis["based_on_findings"]
+                    )
+                )
+                st.caption(analysis["expected_insight"])
+                completed = run_results.get(analysis_id)
+                if completed is None and st.button(
+                    "Run this analysis",
+                    key=f"run_dynamic_follow_up_{analysis_id}",
+                    type="primary",
+                ):
+                    try:
+                        with st.spinner("Running the selected analysis locally..."):
+                            completed = run_dynamic_follow_up(
+                                dataset,
+                                analysis,
+                                analysis_id,
+                                excluded_columns,
+                            )
+                        run_results = dict(run_results)
+                        run_results[analysis_id] = completed
+                        st.session_state["dynamic_analysis_results"] = run_results
+                        run_errors = dict(run_errors)
+                        run_errors.pop(analysis_id, None)
+                        st.session_state["dynamic_analysis_run_errors"] = run_errors
+                    except (
+                        FloatingPointError,
+                        KeyError,
+                        np.linalg.LinAlgError,
+                        TypeError,
+                        ValueError,
+                    ) as error:
+                        run_errors = dict(run_errors)
+                        run_errors[analysis_id] = str(error)
+                        st.session_state["dynamic_analysis_run_errors"] = run_errors
+
+                if completed is not None:
+                    st.success(completed["summary"])
+                    if completed["table"]:
+                        st.dataframe(
+                            pd.DataFrame(completed["table"]),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                elif analysis_id in run_errors:
+                    st.error(
+                        "This analysis could not run: "
+                        + str(run_errors[analysis_id])
+                    )
+                else:
+                    st.caption(
+                        "This analysis has not run yet. Its results will be added "
+                        "to the findings for the next synthesis."
+                    )
+    else:
+        st.info("The collected findings did not support an executable analysis.")
+
+    st.subheader("Recommended checks")
     for step in report["recommended_next_steps"]:
         st.markdown(f"- **{step['action']}** — {step['reason']}")
     if report["questions_to_validate"]:
@@ -1093,6 +1650,18 @@ def render_data_quality(
         numeric_bounds,
         allowed_values,
     )
+    st.session_state["business_validation_findings"] = [
+        {
+            "Rule": item["Rule"],
+            "Column(s)": item["Column(s)"],
+            "Affected rows": item["Affected rows"],
+            "Affected (%)": item["Affected (%)"],
+        }
+        for item in rule_findings
+    ]
+    st.session_state["business_validation_signature"] = (
+        st.session_state.get("dataset_signature")
+    )
     st.subheader("Validation results")
     if rule_findings:
         st.warning(
@@ -1541,7 +2110,12 @@ def render_representativeness(dataset: pd.DataFrame, column_names: list[str]) ->
         )
 
 
-def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
+def render_profile(
+    profile: dict,
+    dataset: pd.DataFrame,
+    show_sidebar_chat: bool = True,
+    analysis_view: int | None = None,
+) -> None:
     metadata = profile.get("metadata", {})
     quality = profile.get("data_quality", {})
     column_names = metadata.get("column_names", [str(name) for name in dataset.columns])
@@ -1598,18 +2172,66 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
             + ". Confirm these types in Data Preview & Schema."
         )
 
-    overview_tab, features_tab, relationship_tab, coach_tab = st.tabs(
-        [
-            "Overview & Health",
-            "Distributions & Features",
-            "Relationships & Anomalies",
-            "AI Coach & Model Export",
-        ]
-    )
-    dataset_specific_tab = quality_tab = tab1 = overview_tab
-    tab2 = tab3 = tab4 = features_tab
-    statistical_tab = tab5 = anomaly_tab = tab6 = cohort_tab = relationship_tab
-    readiness_tab = tab7 = coach_tab
+    if analysis_view is None:
+        overview_tab, features_tab, relationship_tab, coach_tab = st.tabs(
+            [
+                "Overview & Health",
+                "Distributions & Features",
+                "Relationships & Anomalies",
+                "AI Coach & Model Export",
+            ]
+        )
+        dataset_specific_tab = quality_tab = tab1 = meaning_tab = overview_tab
+        hygiene_tab = quality_tab
+        tab2 = tab3 = tab4 = features_tab
+        correlation_tab = tab4
+        statistical_tab = tab5 = anomaly_tab = tab6 = cohort_tab = relationship_tab
+        conditional_tab = statistical_tab
+        readiness_tab = tab7 = coach_tab
+        brief_tab = tab7
+    else:
+        section_tabs = st.tabs(
+            [
+                "Dataset-specific analysis",
+                "Preview & schema",
+                "Meaning of columns",
+                "Quality & validation",
+                "Hygiene quick fixes",
+                "Numeric diagnostics",
+                "Categorical features",
+                "Missingness & dynamics",
+                "Correlation",
+                "Target screening",
+                "Conditional relationships",
+                "Bivariate explorer",
+                "Time & target",
+                "Anomalies",
+                "Cohort comparison",
+                "Model readiness",
+                "Context & privacy",
+                "Dynamic analysis",
+            ]
+        )
+        (
+            dataset_specific_tab,
+            tab1,
+            meaning_tab,
+            quality_tab,
+            hygiene_tab,
+            tab2,
+            tab3,
+            tab4,
+            correlation_tab,
+            statistical_tab,
+            conditional_tab,
+            tab5,
+            tab6,
+            anomaly_tab,
+            cohort_tab,
+            readiness_tab,
+            tab7,
+            brief_tab,
+        ) = section_tabs
 
     with dataset_specific_tab:
         st.markdown('<div id="analysis-specific"></div>', unsafe_allow_html=True)
@@ -1686,7 +2308,10 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                 lambda value: isinstance(value, str) and value != value.strip()
             ).any()
         ]
+
+    with hygiene_tab:
         if duplicate_count or whitespace_columns:
+            st.markdown('<div id="analysis-hygiene"></div>', unsafe_allow_html=True)
             st.subheader("Hygiene quick fixes")
             st.caption(
                 "Preview these reversible edits on a separate copy. Duplicate rows "
@@ -1750,6 +2375,13 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                     hide_index=True,
                     use_container_width=True,
                 )
+        else:
+            st.info(
+                "No whitespace or exact duplicate rows were found; "
+                "no quick fixes are suggested."
+            )
+
+    with quality_tab:
         quality_counts = quality.get("quality_finding_counts", {})
         total_findings = sum(quality_counts.values())
         if total_findings:
@@ -1916,7 +2548,9 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                 "cause or tell you whether a prediction model will work."
             )
 
+    with conditional_tab:
         st.subheader("Conditional target DAG hypotheses")
+        st.markdown('<div id="analysis-conditional"></div>', unsafe_allow_html=True)
         st.write(
             "Compare each feature with the selected outcome while adjusting for "
             "the other supported fields. This can help identify associations that "
@@ -2119,6 +2753,42 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
             "show how much information is available in each column. A field's stored "
             "type may not match what it means in your business."
         )
+    with meaning_tab:
+        st.markdown('<div id="analysis-meaning"></div>', unsafe_allow_html=True)
+        st.subheader("Meaning of columns")
+        st.write(
+            "These are conservative hints for values that may be encoded as text. "
+            "They do not change the uploaded data or automatically decide how a "
+            "field should be interpreted."
+        )
+        meaning_findings = build_column_meaning_findings(dataset)
+        if meaning_findings:
+            meaning_rows = [
+                {
+                    "Column": finding["columns"][0],
+                    "Possible meaning": finding["signal"],
+                    "Coverage": (
+                        f"{finding['evidence']['matching_values']:,}/"
+                        f"{finding['evidence']['non_missing_values']:,} "
+                        f"({finding['evidence']['coverage_percent']:.1f}%)"
+                    ),
+                    "Examples": ", ".join(finding["evidence"]["examples"]),
+                    "Evidence": finding["evidence"]["detail"],
+                    "Suggested next check": finding["suggested_next_check"],
+                }
+                for finding in meaning_findings
+            ]
+            st.dataframe(
+                pd.DataFrame(meaning_rows),
+                hide_index=True,
+                use_container_width=True,
+            )
+            st.caption(
+                "Coverage is the share of non-missing values matching the hint; it "
+                "is not a confidence score or a judgment of business importance."
+            )
+        else:
+            st.success("No common text-encoded semantic patterns were detected.")
 
     with tab2:
         st.markdown('<div id="analysis-numeric"></div>', unsafe_allow_html=True)
@@ -2680,6 +3350,8 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
             else:
                 st.success("No common value-integrity issues detected.")
 
+    with correlation_tab:
+        st.markdown('<div id="analysis-correlation"></div>', unsafe_allow_html=True)
         st.subheader("Numeric correlation")
         all_real_numeric_positions = [
             position
@@ -2769,6 +3441,7 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
 
     with tab5:
         st.markdown('<div id="analysis-relationships"></div>', unsafe_allow_html=True)
+        st.markdown('<div id="analysis-bivariate"></div>', unsafe_allow_html=True)
         st.header("Bivariate & Relationship Explorer")
         st.subheader("Explore relationships between features")
         numeric_positions = [
@@ -3004,6 +3677,8 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
         st.markdown('<div id="analysis-time-target"></div>', unsafe_allow_html=True)
         st.header("Time & Target Analysis")
         st.subheader("Date and time patterns")
+        st.session_state.pop("analysis_time_series_result", None)
+        st.session_state.pop("analysis_time_series_signature", None)
         date_candidates = []
         parsed_date_columns = {}
         for position, column_name in enumerate(column_names):
@@ -3118,6 +3793,111 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
                 except (ValueError, TypeError, FloatingPointError) as error:
                     st.error(f"Could not analyze this time series: {error}")
                     time_series_results = None
+
+                if (
+                    time_series_results
+                    and time_series_results.get("status") == "complete"
+                ):
+                    trend = time_series_results.get("trend", {})
+                    numeric_drift = time_series_results.get("numeric_drift", {})
+                    seasonality = time_series_results.get("seasonality", {})
+                    categorical_drift = time_series_results.get(
+                        "categorical_drift"
+                    )
+
+                    def scalar_fields(source, names):
+                        if not isinstance(source, dict):
+                            return {}
+                        return {
+                            name: source[name]
+                            for name in names
+                            if name in source
+                            and isinstance(
+                                source[name],
+                                (str, int, float, bool, type(None)),
+                            )
+                        }
+
+                    time_summary = {
+                        "observations": time_series_results["observations"],
+                        "frequency": frequency_label,
+                        "aggregation": aggregation,
+                        "metric": selected_metric,
+                        "trend": scalar_fields(
+                            trend,
+                            (
+                                "status",
+                                "test",
+                                "slope_per_period",
+                                "slope_ci_low",
+                                "slope_ci_high",
+                                "kendall_tau",
+                                "p_value",
+                                "period_count",
+                                "periods_sampled",
+                            ),
+                        ),
+                        "numeric_drift": scalar_fields(
+                            numeric_drift,
+                            (
+                                "status",
+                                "test",
+                                "p_value",
+                                "effect_metric",
+                                "effect_size",
+                                "early_count",
+                                "late_count",
+                                "early_median",
+                                "late_median",
+                                "sampled",
+                            ),
+                        ),
+                        "seasonality": {
+                            name: scalar_fields(
+                                result,
+                                (
+                                    "status",
+                                    "test",
+                                    "p_value",
+                                    "effect_metric",
+                                    "effect_size",
+                                    "group_count",
+                                    "observations",
+                                ),
+                            )
+                            for name, result in seasonality.items()
+                        }
+                        if isinstance(seasonality, dict)
+                        else {},
+                        "categorical_drift": scalar_fields(
+                            categorical_drift,
+                            (
+                                "status",
+                                "test",
+                                "p_value",
+                                "effect_metric",
+                                "effect_size",
+                                "early_count",
+                                "late_count",
+                                "low_expected_cells",
+                                "sampled",
+                            ),
+                        ),
+                        "columns": [
+                            selected_date,
+                            *([measure_column] if measure_column else []),
+                            *([selected_time_category] if selected_time_category else []),
+                        ],
+                    }
+                    st.session_state["analysis_time_series_result"] = time_summary
+                    st.session_state["analysis_time_series_signature"] = (
+                        st.session_state.get("dataset_signature"),
+                        selected_date,
+                        selected_metric,
+                        aggregation,
+                        frequency_label,
+                        selected_time_category,
+                    )
 
                 if time_series_results and time_series_results["status"] == "complete":
                     trend_frame = time_series_results["period_series"]
@@ -3764,24 +4544,393 @@ def render_profile(profile: dict, dataset: pd.DataFrame) -> None:
             "removes their profile details from model requests, but does not remove "
             "them from the uploaded dataset or the local analysis."
         )
-        render_profile_ai_brief(profile, business_context)
+    with brief_tab:
+        st.markdown('<div id="analysis-brief"></div>', unsafe_allow_html=True)
+        render_dynamic_analysis(profile, dataset, business_context)
         st.subheader("Conversational Diagnostics")
         st.write(
             "Ask ADIP to translate profile findings into plain language, explore "
             "business implications, and identify useful follow-up checks. Open the "
             "persistent Ask ADIP panel in the sidebar."
         )
-    with st.sidebar.expander("Ask ADIP", expanded=False):
-        st.caption(
-            "Conversational diagnostics use the sanitized profile, not raw dataset rows."
+    if show_sidebar_chat:
+        with st.sidebar.expander("Ask ADIP", expanded=False):
+            st.caption(
+                "Conversational diagnostics use the sanitized profile, not raw dataset rows."
+            )
+            render_analysis_chat(profile, business_context.strip())
+
+
+def reset_analysis_state_for_dataset(signature: str) -> None:
+    if st.session_state.get("dataset_signature") == signature:
+        return
+
+    st.session_state["dataset_signature"] = signature
+    for key in list(st.session_state):
+        if key.startswith((
+            "quality_",
+            "cleaning_",
+            "statistical_screen_",
+            "analysis_ts_",
+            "readiness_",
+            "anomaly_",
+            "cohort_",
+            "diagnostic_review_",
+            "diagnostic_limit_",
+            "descriptive_analysis_",
+        )):
+            st.session_state.pop(key, None)
+    for key in (
+        "profile",
+        "cleaning_result",
+        "cleaned_dataset",
+        "cleaning_actions_signature",
+        "reasoning_result",
+        "analysis_chat_history",
+        "analysis_chat_input",
+        "analysis_chat_privacy_signature",
+        "analysis_investigations",
+        "analysis_investigations_signature",
+        "analysis_investigations_error",
+        "post_analysis_report",
+        "post_analysis_report_signature",
+        "post_analysis_report_error",
+        "profile_ai_brief",
+        "profile_ai_brief_signature",
+        "profile_ai_brief_error",
+        "dynamic_analysis_report",
+        "dynamic_analysis_report_signature",
+        "dynamic_analysis_report_error",
+        "dynamic_analysis_results",
+        "dynamic_analysis_results_scope",
+        "dynamic_analysis_run_errors",
+        "analysis_time_series_result",
+        "analysis_time_series_signature",
+        "business_validation_findings",
+        "business_validation_signature",
+        "descriptive_analysis_summary",
+        "descriptive_analysis_signature",
+        "descriptive_analysis_report",
+        "descriptive_analysis_report_signature",
+        "descriptive_analysis_error",
+        "analysis_numeric_column",
+        "analysis_numeric_log_scale",
+        "analysis_category_column",
+        "analysis_date_column",
+        "analysis_target_column",
+        "analysis_target_numeric_feature",
+        "analysis_target_categorical_feature",
+        "analysis_preview_mode",
+        "relationship_x",
+        "relationship_y",
+        "relationship_color",
+        "analysis_duplicate_keys",
+        "category_frequency_column",
+        "readiness_report",
+        "readiness_signature",
+        "anomaly_result",
+        "anomaly_signature",
+        "cohort_result",
+        "cohort_signature",
+        "column_dictionary",
+        "currency_inferred_columns",
+        "year_inferred_columns",
+        "hygiene_preview",
+        "hygiene_preview_counts",
+        "hygiene_preview_signature",
+    ):
+        st.session_state.pop(key, None)
+
+
+def render_analysis_upload() -> None:
+    import adip_ui
+
+    uploaded_file = st.file_uploader(
+        "Drop a CSV here or browse",
+        type=["csv"],
+        key="analysis_workbench_upload",
+        help="The original file is never changed.",
+    )
+    if uploaded_file is not None:
+        file_bytes = uploaded_file.getvalue()
+        signature = hashlib.sha256(file_bytes).hexdigest()
+        try:
+            dataset, detected_encoding = read_csv_bytes(file_bytes)
+        except (
+            pd.errors.EmptyDataError,
+            pd.errors.ParserError,
+            UnicodeDecodeError,
+            UnicodeError,
+            ValueError,
+        ) as error:
+            st.markdown(
+                f'<div class="adip-rec" style="border-color:var(--bd)">'
+                f'<b style="color:var(--bd)">Could not read this CSV.</b> '
+                f'{escape(str(error))}</div>',
+                unsafe_allow_html=True,
+            )
+            return
+
+        dataset, inferred_currency_columns = coerce_currency_columns(dataset)
+        dataset, inferred_year_columns = coerce_year_columns(dataset)
+        reset_analysis_state_for_dataset(signature)
+        st.session_state["uploaded_dataset"] = dataset
+        st.session_state["uploaded_filename"] = uploaded_file.name
+        st.session_state["dataset_encoding"] = detected_encoding
+        st.session_state["currency_inferred_columns"] = inferred_currency_columns
+        st.session_state["year_inferred_columns"] = inferred_year_columns
+
+    dataset = st.session_state.get("uploaded_dataset")
+    if not isinstance(dataset, pd.DataFrame):
+        st.markdown(
+            adip_ui.card(
+                "Choose a dataset",
+                "Drop a CSV here or use the file picker above. The original file is never changed.",
+                adip_ui.empty("No dataset loaded."),
+            ),
+            unsafe_allow_html=True,
         )
-        render_analysis_chat(profile, business_context.strip())
+        st.markdown(
+            adip_ui.card(
+                "Automatic handling",
+                "Applied to a working copy.",
+                adip_ui.table(
+                    ["Handling"],
+                    [[
+                        "Empty files and files with no columns are rejected.",
+                    ], [
+                        "Currency-like values and calendar-year fields are recognized.",
+                    ], [
+                        "Dataset data is held in session state only.",
+                    ]],
+                ),
+            ),
+            unsafe_allow_html=True,
+        )
+        return
+
+    if dataset.empty or dataset.shape[1] == 0:
+        st.markdown(
+            adip_ui.empty("The CSV has no rows or columns to profile."),
+            unsafe_allow_html=True,
+        )
+        return
+
+    memory_mb = dataset.memory_usage(index=True, deep=True).sum() / (1024**2)
+    duplicate_count = int(dataset.duplicated().sum())
+    encoding = st.session_state.get("dataset_encoding", "Unknown")
+    file_name = escape(str(st.session_state.get("uploaded_filename", "dataset.csv")))
+    check_tiles = "".join(
+        (
+            adip_ui.tile("Rows", f"{len(dataset):,}"),
+            adip_ui.tile("Columns", f"{len(dataset.columns):,}"),
+            adip_ui.tile("Memory", f"{memory_mb:.2f} MB"),
+            adip_ui.tile("Duplicates", f"{duplicate_count:,}"),
+            adip_ui.tile("Encoding", str(encoding)),
+        )
+    )
+    st.markdown(
+        adip_ui.card(
+            "File check",
+            "Detected on load",
+            f'<div class="adip-tile"><small>File</small><b>{file_name}</b></div>'
+            f"{check_tiles}",
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        adip_ui.card(
+            "Automatic handling",
+            "Applied to a working copy.",
+            adip_ui.table(
+                ["Handling"],
+                [[
+                    "Empty files and files with no columns are rejected.",
+                ], [
+                    "Currency-like values and calendar-year fields are recognized.",
+                ], [
+                    "Dataset data is held in session state only.",
+                ]],
+            ),
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        adip_ui.card(
+            "First 20 rows",
+            f"Showing {min(len(dataset), 20)} of {len(dataset)}",
+        ),
+        unsafe_allow_html=True,
+    )
+    st.dataframe(dataset.head(20), hide_index=True, use_container_width=True)
+
+    if st.button(
+        "Generate data profile",
+        key="workbench_generate_profile",
+        type="primary",
+    ):
+        try:
+            rows = json.loads(dataset.to_json(orient="values", date_format="iso"))
+            payload = {
+                "columns": [str(column) for column in dataset.columns],
+                "rows": rows,
+            }
+            with st.spinner("Generating data profile..."):
+                result = post_json("/profile", payload)
+            st.session_state["profile"] = result["profile"]
+            st.session_state.pop("cleaning_result", None)
+            st.session_state.pop("reasoning_result", None)
+            st.session_state["analysis_view"] = 1
+            st.rerun()
+        except requests.RequestException as error:
+            st.markdown(
+                f'<div class="adip-rec" style="border-color:var(--bd)">'
+                f'<b style="color:var(--bd)">Could not reach the backend.</b> '
+                f'{escape(str(error))}</div>',
+                unsafe_allow_html=True,
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            st.markdown(
+                f'<div class="adip-rec" style="border-color:var(--bd)">'
+                f'<b style="color:var(--bd)">Could not profile this dataset.</b> '
+                f'{escape(str(error))}</div>',
+                unsafe_allow_html=True,
+            )
 
 
-def render_analysis() -> None:
+def render_classic_analysis() -> None:
     render_analysis_theme()
     render_adip_theme()
-    st.header("1. Analysis")
+    analysis_sections = [
+        ("Upload", "analysis-upload"),
+        ("Overview & health", "analysis-specific"),
+        ("Preview & schema", "analysis-preview"),
+        ("Quality & validation", "analysis-quality"),
+        ("Hygiene quick fixes", "analysis-hygiene"),
+        ("Numeric diagnostics", "analysis-numeric"),
+        ("Categorical features", "analysis-categorical"),
+        ("Missingness & dynamics", "analysis-missingness"),
+        ("Correlation", "analysis-correlation"),
+        ("Target screening", "analysis-statistics"),
+        ("Conditional relationships", "analysis-conditional"),
+        ("Bivariate explorer", "analysis-bivariate"),
+        ("Time & target", "analysis-time-target"),
+        ("Anomalies", "analysis-anomalies"),
+        ("Cohort comparison", "analysis-cohorts"),
+        ("Context & privacy", "analysis-privacy"),
+        ("Dynamic analysis", "analysis-brief"),
+    ]
+    numbered_sections = [
+        "1  UPLOAD",
+        "2  OVERVIEW & HEALTH",
+        "3  PREVIEW & SCHEMA",
+        "4  QUALITY & VALIDATION",
+        "4  HYGIENE QUICK FIXES",
+        "5  NUMERIC DIAGNOSTICS",
+        "5  CATEGORICAL FEATURES",
+        "5  MISSINGNESS & DYNAMICS",
+        "5  CORRELATION",
+        "6  TARGET SCREENING",
+        "6  CONDITIONAL RELATIONS",
+        "6  BIVARIATE EXPLORER",
+        "6  TIME & TARGET",
+        "6  ANOMALIES",
+        "6  COHORT COMPARISON",
+        "7  CONTEXT & PRIVACY",
+        "7  AI PROFILE BRIEF",
+    ]
+    st.sidebar.markdown(
+        '<div style="font-size:1.02rem;font-weight:720;margin:.15rem 0 .8rem;">'
+        'ADIP <span style="color:#35d4c0;">/ Analysis</span></div>',
+        unsafe_allow_html=True,
+    )
+    selected_section = st.sidebar.radio(
+        "Analysis navigation",
+        numbered_sections,
+        label_visibility="collapsed",
+        key="analysis_sidebar_section",
+    )
+    section_index = numbered_sections.index(selected_section)
+    section_name, section_anchor = analysis_sections[section_index]
+    components.html(
+        f"""
+        <script>
+        const anchor = window.parent.document.getElementById("{section_anchor}");
+        if (anchor) {{
+            anchor.scrollIntoView({{behavior: "smooth", block: "start"}});
+        }}
+        </script>
+        """,
+        height=0,
+    )
+    st.markdown('<div id="analysis-upload"></div>', unsafe_allow_html=True)
+    header_left, header_right = st.columns([5, 2])
+    with header_left:
+        st.markdown(
+            """
+            <div style="font-size:1.08rem;font-weight:720;margin:.15rem 0 .9rem;">
+                ADIP <span style="color:#35d4c0;">/ Analysis</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with header_right:
+        action_export, action_chat = st.columns([1, 1])
+        with action_export:
+            if st.session_state.get("profile"):
+                st.download_button(
+                    "Export",
+                    data=json.dumps(
+                        st.session_state["profile"],
+                        ensure_ascii=False,
+                        indent=2,
+                    ).encode("utf-8"),
+                    file_name="analysis_profile.json",
+                    mime="application/json",
+                    use_container_width=True,
+                )
+        with action_chat:
+            if st.button("Show chat", use_container_width=True):
+                st.session_state["show_adip_chat"] = not st.session_state.get(
+                    "show_adip_chat", False
+                )
+    st.markdown(
+        """
+        <style>
+        .adip-bottom-nav {
+            position: sticky;
+            bottom: 0.45rem;
+            z-index: 900;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 1.1rem;
+            padding-top: 0.6rem;
+        }
+        .adip-bottom-nav a {
+            display: inline-block;
+            padding: 0.55rem 0.8rem;
+            border: 1px solid #294563;
+            border-radius: 7px;
+            background: #152840;
+            color: #dce7f5;
+            text-decoration: none;
+            font-size: 0.88rem;
+        }
+        .adip-bottom-nav a:last-child {
+            background: #24cdb8;
+            color: #071727;
+            border: 0;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:-48px;margin-bottom:18px;">'
+        '</div>',
+        unsafe_allow_html=True,
+    )
     st.write(
         "Upload a CSV and generate its profile. Review the profile and analysis "
         "results before moving to Post-Analysis Diagnostics."
@@ -3794,73 +4943,6 @@ def render_analysis() -> None:
     if uploaded_file is not None:
         file_bytes = uploaded_file.getvalue()
         signature = hashlib.sha256(file_bytes).hexdigest()
-        if st.session_state.get("dataset_signature") != signature:
-            st.session_state["dataset_signature"] = signature
-            for key in list(st.session_state):
-                if key.startswith((
-                    "quality_",
-                    "cleaning_",
-                    "statistical_screen_",
-                    "analysis_ts_",
-                    "readiness_",
-                    "anomaly_",
-                    "cohort_",
-                    "diagnostic_review_",
-                    "diagnostic_limit_",
-                    "descriptive_analysis_",
-                )):
-                    st.session_state.pop(key, None)
-            for key in (
-                "profile",
-                "cleaning_result",
-                "cleaned_dataset",
-                "cleaning_actions_signature",
-                "reasoning_result",
-                "analysis_chat_history",
-                "analysis_chat_input",
-                "analysis_chat_privacy_signature",
-                "analysis_investigations",
-                "analysis_investigations_signature",
-                "analysis_investigations_error",
-                "post_analysis_report",
-                "post_analysis_report_signature",
-                "post_analysis_report_error",
-                "profile_ai_brief",
-                "profile_ai_brief_signature",
-                "profile_ai_brief_error",
-                "descriptive_analysis_summary",
-                "descriptive_analysis_signature",
-                "descriptive_analysis_report",
-                "descriptive_analysis_report_signature",
-                "descriptive_analysis_error",
-                "analysis_numeric_column",
-                "analysis_numeric_log_scale",
-                "analysis_category_column",
-                "analysis_date_column",
-                "analysis_target_column",
-                "analysis_target_numeric_feature",
-                "analysis_target_categorical_feature",
-                "analysis_preview_mode",
-                "relationship_x",
-                "relationship_y",
-                "relationship_color",
-                "analysis_duplicate_keys",
-                "category_frequency_column",
-                "readiness_report",
-                "readiness_signature",
-                "anomaly_result",
-                "anomaly_signature",
-                "cohort_result",
-                "cohort_signature",
-                "column_dictionary",
-                "currency_inferred_columns",
-                "year_inferred_columns",
-                "hygiene_preview",
-                "hygiene_preview_counts",
-                "hygiene_preview_signature",
-            ):
-                st.session_state.pop(key, None)
-
         try:
             dataset, detected_encoding = read_csv_bytes(file_bytes)
         except (
@@ -3874,6 +4956,7 @@ def render_analysis() -> None:
             return
         dataset, inferred_currency_columns = coerce_currency_columns(dataset)
         dataset, inferred_year_columns = coerce_year_columns(dataset)
+        reset_analysis_state_for_dataset(signature)
         st.session_state["uploaded_dataset"] = dataset
         st.session_state["uploaded_filename"] = uploaded_file.name
         st.session_state["dataset_encoding"] = detected_encoding
@@ -5905,14 +6988,23 @@ def render_reasoning_modeling() -> None:
         st.caption("No model has been trained and no predictions have been generated.")
 
 
-st.set_page_config(page_title="Autonomous Data Agent", layout="wide")
-st.title("Autonomous Data Agent")
-st.caption(f"Backend API: {API_BASE_URL}")
+st.set_page_config(
+    page_title="ADIP Analysis Workbench",
+    page_icon="✣",
+    layout="wide",
+)
 
-page = st.sidebar.selectbox("Workflow", PAGES)
+page = st.session_state.get("active_workflow", "Analysis")
+if page not in PAGES:
+    page = "Analysis"
+    st.session_state["active_workflow"] = page
+if st.session_state.get("workspace_navigation") not in PAGES:
+    st.session_state["workspace_navigation"] = page
 
 if page == "Analysis":
-    render_analysis()
+    from analysis_workbench import render
+
+    render(render_analysis_chat, render_analysis_upload, render_profile)
 elif page == "Research and Data Collection":
     render_data_preparation()
 elif page == "Post-Analysis Diagnostics":
@@ -5923,3 +7015,15 @@ elif page == "Cleaning":
     render_cleaning()
 else:
     render_reasoning_modeling()
+
+with st.sidebar.expander("Other workspaces", expanded=False):
+    selected_page = st.radio(
+        "Workflow",
+        PAGES,
+        index=PAGES.index(page),
+        label_visibility="collapsed",
+        key="workspace_navigation",
+    )
+if selected_page != page:
+    st.session_state["active_workflow"] = selected_page
+    st.rerun()

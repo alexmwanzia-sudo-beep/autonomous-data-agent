@@ -19,11 +19,13 @@ from nodes import (
     analysis_investigations_node,
     business_research_chat_node,
     descriptive_narrative_node,
+    dynamic_analysis_node,
     hygiene_node,
     post_analysis_diagnostics_node,
     reasoning_node,
     validate_business_record_plan,
 )
+from experiment_results import ExperimentResults
 from tools import DataProfiler
 
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -68,6 +70,11 @@ class AnalysisChatRequest(ProfileAnalysisRequest):
 
 
 class PostAnalysisDiagnosticRequest(ProfileAnalysisRequest):
+    business_context: str = Field(default="", max_length=2000)
+
+
+class DynamicAnalysisRequest(BaseModel):
+    findings: list[dict] = Field(min_length=1, max_length=100)
     business_context: str = Field(default="", max_length=2000)
 
 
@@ -185,6 +192,25 @@ def generate_post_analysis_diagnostics(request: PostAnalysisDiagnosticRequest):
             status_code=502,
             detail=f"Could not validate the post-analysis diagnostic report: {error}",
         ) from error
+
+
+@app.post("/dynamic-analysis")
+def generate_dynamic_analysis(request: DynamicAnalysisRequest):
+    try:
+        return dynamic_analysis_node(
+            request.findings,
+            request.business_context,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not validate the dynamic analysis report: {error}",
+        ) from error
+
+
+@app.get("/experiment-results/schema")
+def get_experiment_results_schema():
+    return ExperimentResults.model_json_schema()
 
 
 @app.post("/descriptive-narrative")
