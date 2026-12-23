@@ -50,6 +50,13 @@ from descriptive_analysis import (
 from post_analysis_diagnostics import (
     render_supporting_profile_signals,
 )
+from modeling_workflow import (
+    MODEL_METRICS,
+    VALIDATION_STRATEGIES,
+    build_problem_card,
+    date_column_candidates,
+    suggest_task_type,
+)
 
 API_BASE_URL = os.getenv("AGENT_API_URL", "http://localhost:8000").rstrip("/")
 PAGES = (
@@ -6128,28 +6135,75 @@ def render_cleaning() -> None:
     st.markdown(
         """
         <style>
-        [data-testid="stAppViewContainer"] { background: #0b1425; color: #e7eefb; }
-        [data-testid="stHeader"] { background: rgba(11,20,37,.96); }
-        [data-testid="stSidebar"] { background: #111f34; border-right: 1px solid #263d5a; }
+        :root {
+            --adip-bg: #f3f2f1;
+            --adip-panel: #ffffff;
+            --adip-panel-soft: #faf9f8;
+            --adip-border: #d6d5d4;
+            --adip-text: #252423;
+            --adip-muted: #605e5c;
+            --adip-teal: #f2c811;
+        }
+        [data-testid="stAppViewContainer"] { background: var(--adip-bg); color: var(--adip-text); }
+        [data-testid="stHeader"] { background: rgba(243,242,241,.96); }
+        [data-testid="stSidebar"] { background: #fff; border-right: 1px solid var(--adip-border); }
         [data-testid="stAppViewContainer"] .main .block-container {
-            max-width: 1680px; padding-top: 1.15rem;
+            max-width: 1680px; padding: 1rem 1.25rem 2rem;
         }
         [data-testid="stMetric"] {
-            background: #152840; border: 1px solid #294563; border-radius: 9px;
-            padding: .8rem 1rem;
+            background: #fff; border: 1px solid var(--adip-border); border-radius: 5px;
+            padding: .7rem .9rem;
         }
-        [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * { color: #91a8c4 !important; }
-        [data-testid="stMetricValue"], [data-testid="stMetricValue"] * { color: #35d4c0 !important; }
-        [data-testid="stDataFrame"] { border: 1px solid #294563; border-radius: 8px; }
-        div.stButton > button[kind="primary"] { background: #24cdb8; color: #071727; border: 0; }
-        div.stButton > button { border-color: #294563; }
-        .clean-card { background:#12243a; border:1px solid #294563; border-radius:9px;
-            padding:12px 15px; margin:5px 0; color:#dce7f5; }
-        .clean-muted { color:#91a8c4; }
-        .clean-track { display:grid; grid-template-columns:repeat(9,1fr); gap:5px; margin:12px 0 20px; }
-        .clean-track span { height:5px; border-radius:6px; background:#243b58; }
-        .clean-track .done { background:#24cdb8; }
-        .clean-track .active { background:#ffbd42; }
+        [data-testid="stMetricLabel"], [data-testid="stMetricLabel"] * { color: #605e5c !important; }
+        [data-testid="stMetricValue"], [data-testid="stMetricValue"] * { color: #252423 !important; }
+        [data-testid="stDataFrame"] { background: #fff; border: 1px solid var(--adip-border); border-radius: 5px; }
+        [data-testid="stTextInput"] input,
+        [data-testid="stTextArea"] textarea,
+        [data-testid="stNumberInput"] input,
+        [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+        [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+            background: #fff; border-color: var(--adip-border); color: #252423;
+        }
+        [data-testid="stTabs"] button[aria-selected="true"] { border-bottom-color: #f2c811; }
+        [data-testid="stExpander"] { background: #fff; border: 1px solid var(--adip-border); border-radius: 5px; }
+        div.stButton > button {
+            background: #fff; border: 1px solid var(--adip-border); border-radius: 4px; color: #252423;
+        }
+        div.stButton > button:hover { border-color: #0f6cbd; color: #0f6cbd; }
+        div.stButton > button[kind="primary"] { background: #0f6cbd; color: #fff; border: 0; }
+        div.stButton > button[kind="primary"]:hover { background: #115ea3; color: #fff; }
+        .clean-card {
+            background: #fff; border: 1px solid var(--adip-border); border-radius: 5px;
+            padding: 12px 15px; margin: 5px 0; color: #252423;
+        }
+        .clean-muted { color: #605e5c; }
+        .clean-track {
+            display: grid; grid-template-columns: repeat(9, minmax(0, 1fr));
+            gap: 6px; margin: 12px 0 20px;
+        }
+        .clean-track span {
+            align-items: center; background: #fff; border: 1px solid var(--adip-border);
+            border-radius: 5px; color: #605e5c; display: flex; gap: 7px;
+            min-height: 38px; padding: 5px 7px;
+        }
+        .clean-track b {
+            align-items: center; background: #f3f2f1; border-radius: 50%;
+            display: inline-flex; flex: 0 0 22px; font-size: 11px;
+            height: 22px; justify-content: center;
+        }
+        .clean-track small { font-size: 10px; line-height: 1.15; }
+        .clean-track .done b { background: #e8f2fb; color: #0f6cbd; }
+        .clean-track .active { background: #fff8d6; border-color: #f2c811; color: #252423; }
+        .clean-track .active b { background: #f2c811; color: #252423; }
+        [data-testid="stSidebar"] [data-testid="stButton"] button {
+            justify-content: flex-start; text-align: left; white-space: pre-line;
+        }
+        @media (max-width: 1100px) {
+            .clean-track { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+        @media (max-width: 600px) {
+            .clean-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -6257,7 +6311,8 @@ def render_cleaning() -> None:
         badges[1].metric("Issues", f"{issue_count} open")
         badges[2].metric("Version", f"v{current_version['number']}")
     track = "".join(
-        f'<span class="{"done" if done.get(i) else "active" if i == active_stage else ""}"></span>'
+        f'<span class="{"active" if i == active_stage else "done" if done.get(i) else ""}">'
+        f"<b>{i}</b><small>{escape(stage_titles[i])}</small></span>"
         for i in range(len(stage_titles))
     )
     st.markdown(f'<div class="clean-track">{track}</div>', unsafe_allow_html=True)
@@ -6942,50 +6997,258 @@ def render_cleaning() -> None:
 
 
 def render_reasoning_modeling() -> None:
-    st.header("4. Reason & Modeling")
-    st.write(
-        "Ask the model to interpret the profile for a specific goal and suggest an "
-        "appropriate modeling approach. This produces guidance only; it does not train a model."
+    st.header("Modeling and Reasoning")
+    st.caption(
+        "A student-led workflow: code checks the data, you approve every decision, "
+        "and training runs in your own environment."
     )
-    profile = st.session_state.get("profile")
-    if not profile:
-        st.info("Generate a data profile on the Analysis page before continuing.")
+    st.progress(1 / 12, text="Step 1 of 12 · Frame the problem")
+
+    uploaded_dataset = st.session_state.get("uploaded_dataset")
+    if not isinstance(uploaded_dataset, pd.DataFrame) or uploaded_dataset.empty:
+        st.info("Upload a non-empty dataset on the Analysis page to start.")
         return
-    sensitive_columns = selected_sensitive_columns()
-    if sensitive_columns:
-        st.info(
-            f"{len(sensitive_columns)} sensitive column(s) are excluded from the "
-            "profile sent for reasoning."
+
+    dataset = uploaded_dataset
+    dataset_source = "Uploaded dataset"
+    signature = st.session_state.get("dataset_signature", "current-dataset")
+    modeling_signature = str(signature)
+    versions = st.session_state.get("cleaning_versions")
+    if (
+        st.session_state.get("cleaning_workflow_signature") == signature
+        and isinstance(versions, list)
+        and versions
+        and isinstance(versions[-1].get("data"), pd.DataFrame)
+    ):
+        dataset = versions[-1]["data"]
+        dataset_source = f"Cleaning working copy · Version {versions[-1]['number']}"
+        modeling_signature = f"{signature}:cleaning-v{versions[-1]['number']}"
+
+    if st.session_state.get("modeling_workflow_signature") != modeling_signature:
+        st.session_state["modeling_workflow_signature"] = modeling_signature
+        st.session_state.pop("modeling_problem_card", None)
+        st.session_state.pop("modeling_problem_error", None)
+
+    summary = st.columns(4)
+    summary[0].metric("Rows", f"{len(dataset):,}")
+    summary[1].metric("Columns", f"{len(dataset.columns):,}")
+    summary[2].metric("Missing cells", f"{int(dataset.isna().to_numpy().sum()):,}")
+    summary[3].metric("Exact duplicate rows", f"{int(dataset.duplicated().sum()):,}")
+    st.caption(f"Problem framing uses: {dataset_source}")
+    if dataset.duplicated().any():
+        st.warning(
+            "Exact duplicate rows remain. Step 2 will require them to be resolved "
+            "before the data can be split."
         )
 
-    objective = st.text_area(
-        "What are you trying to understand or predict?",
-        placeholder="For example: predict customer churn and identify the factors associated with it.",
-        max_chars=2000,
+    st.subheader("Step 1 · Frame the problem")
+    st.write(
+        "Confirm the outcome and how success will be measured before any model is trained."
     )
-    if st.button("Create reasoning and modeling plan", type="primary", disabled=not objective.strip()):
-        try:
-            with st.spinner("Building a profile-informed plan..."):
-                result = post_json(
-                    "/reason",
-                    {
-                        "profile": profile_for_model(
-                            profile,
-                            sensitive_columns,
-                        ),
-                        "objective": objective.strip(),
-                    },
-                )
-            st.session_state["reasoning_result"] = result
-        except requests.RequestException as error:
-            st.error(f"Could not get modeling guidance: {error}")
-        except (KeyError, TypeError, ValueError) as error:
-            st.error(f"Could not read modeling guidance: {error}")
+    target_options = [""] + [str(column) for column in dataset.columns]
+    target_column = st.selectbox(
+        "What are you predicting?",
+        target_options,
+        format_func=lambda value: value or "Select a target column",
+        key="modeling_problem_target",
+    )
+    if not target_column:
+        st.info("Choose the outcome column to see task and metric suggestions.")
+        return
 
-    result = st.session_state.get("reasoning_result")
-    if result:
-        st.markdown(result.get("reasoning", "The model did not return a plan."))
-        st.caption("No model has been trained and no predictions have been generated.")
+    suggested_task = suggest_task_type(dataset[target_column])
+    task_options = ["Classification", "Regression"]
+    task_type = st.selectbox(
+        "Task type",
+        task_options,
+        index=task_options.index(suggested_task),
+        key="modeling_problem_task",
+        help="The data suggests a task; you make and confirm the final choice.",
+    )
+    st.caption(f"Code suggestion from target values: {suggested_task}.")
+
+    metric_options = list(MODEL_METRICS[task_type])
+    metric = st.selectbox(
+        "Main metric",
+        metric_options,
+        key=f"modeling_problem_metric_{task_type.casefold()}",
+    )
+    st.caption(MODEL_METRICS[task_type][metric])
+
+    validation_strategy = st.selectbox(
+        "Validation strategy",
+        VALIDATION_STRATEGIES,
+        key="modeling_problem_validation_strategy",
+        help=(
+            "Use time-based validation for future prediction and group-based "
+            "validation when records from one entity must stay together."
+        ),
+    )
+    validation_column = None
+    if validation_strategy == "Time-based":
+        date_options = [
+            column
+            for column in date_column_candidates(dataset)
+            if column != target_column
+        ]
+        if date_options:
+            validation_column = st.selectbox(
+                "Date / time column",
+                date_options,
+                key="modeling_problem_time_column",
+            )
+        else:
+            st.warning(
+                "No date-like field was detected. Review the date column during "
+                "cleaning before choosing time-based validation."
+            )
+    elif validation_strategy == "Group-based":
+        group_options = [
+            str(column)
+            for column in dataset.columns
+            if str(column) != target_column
+        ]
+        if group_options:
+            validation_column = st.selectbox(
+                "Entity / group column",
+                group_options,
+                key="modeling_problem_group_column",
+            )
+        else:
+            st.warning("Group-based validation needs a non-target group column.")
+
+    wrong_prediction_cost = st.text_area(
+        "What is the cost of a wrong prediction?",
+        placeholder="For example: a false negative delays support for a customer at risk.",
+        max_chars=1000,
+        key="modeling_problem_error_cost",
+    )
+    draft = {
+        "target": target_column,
+        "task": task_type,
+        "metric": metric,
+        "validation": validation_strategy,
+        "validation_column": validation_column,
+        "wrong_prediction_cost": wrong_prediction_cost.strip(),
+        "dataset_signature": modeling_signature,
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(draft, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    confirmation_prefix = "modeling_problem_confirmation_"
+    confirmation_key = f"{confirmation_prefix}{fingerprint}"
+    for existing_key in list(st.session_state):
+        if existing_key.startswith(confirmation_prefix) and existing_key != confirmation_key:
+            st.session_state.pop(existing_key, None)
+    confirmed = st.checkbox(
+        "I confirm the target, task, metric, validation strategy, and stated cost.",
+        key=confirmation_key,
+    )
+
+    valid_validation_choice = (
+        validation_strategy in {"Random", "Stratified"}
+        or validation_column is not None
+    )
+    if st.button(
+        "Confirm problem and create card",
+        type="primary",
+        key="confirm_modeling_problem",
+        disabled=not confirmed or not wrong_prediction_cost.strip() or not valid_validation_choice,
+    ):
+        try:
+            card = build_problem_card(
+                dataset,
+                target_column=target_column,
+                task_type=task_type,
+                metric=metric,
+                validation_strategy=validation_strategy,
+                validation_column=validation_column,
+                wrong_prediction_cost=wrong_prediction_cost,
+                dataset_signature=modeling_signature,
+            )
+            st.session_state["modeling_problem_card"] = card
+            st.session_state.pop("modeling_problem_error", None)
+        except ValueError as error:
+            st.session_state["modeling_problem_error"] = {
+                "fingerprint": fingerprint,
+                "message": str(error),
+            }
+
+    problem_error = st.session_state.get("modeling_problem_error")
+    if (
+        isinstance(problem_error, dict)
+        and problem_error.get("fingerprint") == fingerprint
+    ):
+        st.error(problem_error["message"])
+
+    card = st.session_state.get("modeling_problem_card")
+    card_matches_draft = (
+        isinstance(card, dict)
+        and card.get("dataset_signature") == modeling_signature
+        and card.get("problem")
+        == {
+            "target": target_column,
+            "task_type": task_type,
+            "metric": metric,
+            "validation_strategy": validation_strategy,
+            "validation_column": validation_column,
+            "wrong_prediction_cost": wrong_prediction_cost.strip(),
+        }
+    )
+    if card_matches_draft:
+        st.success("Problem card confirmed. Step 1 gate passed.")
+        problem = card["problem"]
+        problem_columns = st.columns(4)
+        problem_columns[0].metric("Target", problem["target"])
+        problem_columns[1].metric("Task", problem["task_type"])
+        problem_columns[2].metric("Main metric", problem["metric"])
+        problem_columns[3].metric(
+            "Validation",
+            problem["validation_strategy"],
+        )
+        if card["target_summary"]["class_balance"]:
+            st.caption("Target class balance")
+            st.dataframe(
+                pd.DataFrame(card["target_summary"]["class_balance"]),
+                hide_index=True,
+                use_container_width=True,
+            )
+        st.download_button(
+            "Download problem card (.json)",
+            data=json.dumps(card, indent=2).encode("utf-8"),
+            file_name="problem_card.json",
+            mime="application/json",
+            key="download_modeling_problem_card",
+        )
+    elif isinstance(card, dict):
+        st.info("The current selections differ from the saved card. Confirm them again.")
+
+    st.subheader("Reasoning phase · gated")
+    st.info(
+        "The coach will explain results only after Step 6 validates a results file. "
+        "Diagnostics in Step 8 are computed by code first; every later claim must "
+        "point to an evidence ID. No model is trained and no AI diagnosis is made here."
+    )
+    with st.expander("12-step workflow roadmap", expanded=False):
+        roadmap = [
+            ("1", "Frame the problem", "Passed" if card_matches_draft else "Current"),
+            ("2", "Split the data", "Next · not built" if card_matches_draft else "Locked"),
+            ("3", "Set baselines", "Locked"),
+            ("4", "Build preprocessing pipeline", "Locked"),
+            ("5", "Choose candidate models", "Locked"),
+            ("6", "Train and validate in Colab", "Locked"),
+            ("7", "Compare and select", "Locked"),
+            ("8", "Diagnose with code", "Locked"),
+            ("9", "Explain with evidence", "Locked"),
+            ("10", "Choose one experiment", "Locked"),
+            ("11", "Run, log, and compare", "Locked"),
+            ("12", "Finalize and evaluate once", "Locked"),
+        ]
+        st.dataframe(
+            pd.DataFrame(roadmap, columns=["Step", "Playbook stage", "Status"]),
+            hide_index=True,
+            use_container_width=True,
+        )
 
 
 st.set_page_config(

@@ -8,50 +8,51 @@ import adip_ui
 from analysis_recommendations import data_readiness_score
 
 PROFILE_TAB_BY_VIEW = {
-    1: "Dataset-specific analysis",
-    2: "Preview & schema",
-    3: "Meaning of columns",
-    4: "Quality & validation",
-    5: "Hygiene quick fixes",
-    6: "Numeric diagnostics",
-    7: "Categorical features",
-    8: "Missingness & dynamics",
-    9: "Correlation",
-    10: "Target screening",
-    11: "Conditional relationships",
-    12: "Bivariate explorer",
-    13: "Time & target",
-    14: "Anomalies",
-    15: "Cohort comparison",
-    16: "Model readiness",
-    17: "Context & privacy",
-    18: "Dynamic analysis",
+    2: "Dataset-specific analysis",
+    3: "Preview & schema",
+    4: "Meaning of columns",
+    5: "Quality & validation",
+    6: "Hygiene quick fixes",
+    7: "Numeric diagnostics",
+    8: "Categorical features",
+    9: "Missingness & dynamics",
+    10: "Correlation",
+    11: "Target screening",
+    12: "Conditional relationships",
+    13: "Bivariate explorer",
+    14: "Time & target",
+    15: "Anomalies",
+    16: "Cohort comparison",
+    17: "Model readiness",
+    18: "Context & privacy",
+    19: "Dynamic analysis",
 }
 
 PROFILE_ANCHOR_BY_VIEW = {
-    1: "analysis-specific",
-    2: "analysis-preview",
-    3: "analysis-meaning",
-    4: "analysis-quality",
-    5: "analysis-hygiene",
-    6: "analysis-numeric",
-    7: "analysis-categorical",
-    8: "analysis-missingness",
-    9: "analysis-correlation",
-    10: "analysis-statistics",
-    11: "analysis-conditional",
-    12: "analysis-bivariate",
-    13: "analysis-time-target",
-    14: "analysis-anomalies",
-    15: "analysis-cohorts",
-    16: "analysis-readiness",
-    17: "analysis-privacy",
-    18: "analysis-brief",
+    2: "analysis-specific",
+    3: "analysis-preview",
+    4: "analysis-meaning",
+    5: "analysis-quality",
+    6: "analysis-hygiene",
+    7: "analysis-numeric",
+    8: "analysis-categorical",
+    9: "analysis-missingness",
+    10: "analysis-correlation",
+    11: "analysis-statistics",
+    12: "analysis-conditional",
+    13: "analysis-bivariate",
+    14: "analysis-time-target",
+    15: "analysis-anomalies",
+    16: "analysis-cohorts",
+    17: "analysis-readiness",
+    18: "analysis-privacy",
+    19: "analysis-brief",
 }
 
 
 VIEWS = [
     ("Upload", "Load a CSV, check it, and generate the profile."),
+    ("Dashboard", "Query the dataset, explore visualizations, and view filtered records."),
     ("Dataset-specific analysis", "Suggestions built from this file’s own signals."),
     ("Preview & schema", "Spot malformed values, wrong types and row-level problems."),
     ("Meaning of columns", "Detect numbers, dates, ranges, categories, IDs and units stored as text."),
@@ -74,10 +75,10 @@ VIEWS = [
 
 GROUPS = (
     ("Upload", (0,)),
-    ("Overview & Health", (1, 2, 3, 4, 5)),
-    ("Distributions & Features", (6, 7, 8, 9)),
-    ("Relationships & Anomalies", (10, 11, 12, 13, 14, 15)),
-    ("AI Coach & Export", (16, 17, 18)),
+    ("Overview & Health", (1, 2, 3, 4, 5, 6)),
+    ("Distributions & Features", (7, 8, 9, 10)),
+    ("Relationships & Anomalies", (11, 12, 13, 14, 15, 16)),
+    ("AI Coach & Export", (17, 18, 19)),
 )
 
 
@@ -154,7 +155,17 @@ def render(render_chat=None, render_upload=None, render_profile=None) -> None:
     if view_index == 0 and render_upload is not None:
         render_upload()
     elif (
-        view_index > 0
+        view_index == 1
+        and isinstance(st.session_state.get("uploaded_dataset"), pd.DataFrame)
+    ):
+        from analysis_dashboard import render_dashboard
+
+        render_dashboard(
+            st.session_state["uploaded_dataset"],
+            str(st.session_state.get("dataset_signature", "current")),
+        )
+    elif (
+        view_index > 1
         and render_profile is not None
         and isinstance(st.session_state.get("profile"), dict)
         and isinstance(st.session_state.get("uploaded_dataset"), pd.DataFrame)
@@ -163,7 +174,7 @@ def render(render_chat=None, render_upload=None, render_profile=None) -> None:
             st.session_state["profile"],
             st.session_state["uploaded_dataset"],
             show_sidebar_chat=False,
-            analysis_view=view_index,
+            analysis_view=view_index - 1,
         )
         tab_label = PROFILE_TAB_BY_VIEW[view_index]
         anchor_id = PROFILE_ANCHOR_BY_VIEW[view_index]
